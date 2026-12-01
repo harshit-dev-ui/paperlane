@@ -303,7 +303,23 @@ describe('PDF workspace controls', () => {
     await user.type(screen.getByRole('spinbutton', { name: 'Opacity percent' }), '40');
     await user.click(screen.getByRole('button', { name: 'Process Add watermark' }));
     await screen.findByRole('link', { name: 'Download' });
-    expect(pdfMocks.runTool).toHaveBeenCalledWith('watermark', [file], { watermarkText: 'DRAFT', watermarkOpacity: 0.4 });
+    expect(pdfMocks.runTool).toHaveBeenCalledWith('watermark', [file], { watermarkText: 'DRAFT', watermarkOpacity: 0.4, watermarkFont: 'helvetica', watermarkSize: 48, watermarkRotation: -35, watermarkPosition: 'center', watermarkColor: '#777777', watermarkPages: '' });
+  });
+
+  it('lets the user set watermark font, size, color, angle, position, and pages', async () => {
+    const user = openTool('watermark');
+    const file = await uploadPdf(user);
+    await user.type(screen.getByRole('textbox', { name: 'Watermark text' }), 'CONFIDENTIAL');
+    await user.selectOptions(screen.getByRole('combobox', { name: 'Font' }), 'times');
+    await user.clear(screen.getByRole('spinbutton', { name: 'Font size (points)' }));
+    await user.type(screen.getByRole('spinbutton', { name: 'Font size (points)' }), '24');
+    await user.clear(screen.getByRole('spinbutton', { name: 'Angle (degrees)' }));
+    await user.type(screen.getByRole('spinbutton', { name: 'Angle (degrees)' }), '45');
+    await user.selectOptions(screen.getByRole('combobox', { name: 'Position' }), 'top-right');
+    fireEvent.change(screen.getByLabelText('Color'), { target: { value: '#cc0000' } });
+    await user.type(screen.getByRole('textbox', { name: 'Pages' }), '2-3');
+    await user.click(screen.getByRole('button', { name: 'Process Add watermark' }));
+    expect(pdfMocks.runTool).toHaveBeenCalledWith('watermark', [file], { watermarkText: 'CONFIDENTIAL', watermarkOpacity: 0.3, watermarkFont: 'times', watermarkSize: 24, watermarkRotation: 45, watermarkPosition: 'top-right', watermarkColor: '#cc0000', watermarkPages: '2-3' });
   });
 
   it('validates crop margin before processing', async () => {

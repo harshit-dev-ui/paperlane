@@ -1,5 +1,5 @@
 import JSZip from 'jszip';
-import { degrees, PDFDocument, PDFTextField, StandardFonts, type PDFFont } from 'pdf-lib';
+import { degrees, PDFDocument, PDFTextField, rgb, StandardFonts, type PDFFont } from 'pdf-lib';
 import pdfWorkerUrl from 'pdfjs-dist/build/pdf.worker.min.mjs?url';
 import pdfiumWasmUrl from '@embedpdf/pdfium/pdfium.wasm?url';
 import type { EditableWord, TextObjectEdit } from './existingTextProof';
@@ -38,6 +38,12 @@ export interface ToolOptions {
   pageNumberStart?: number;
   watermarkText?: string;
   watermarkOpacity?: number;
+  watermarkFont?: 'helvetica' | 'times' | 'courier';
+  watermarkSize?: number;
+  watermarkRotation?: number;
+  watermarkPosition?: 'top-left' | 'top-center' | 'top-right' | 'middle-left' | 'center' | 'middle-right' | 'bottom-left' | 'bottom-center' | 'bottom-right';
+  watermarkColor?: string;
+  watermarkPages?: string;
   cropMargin?: number;
   formValues?: Record<string, string>;
   newFormFields?: { name: string; page: number; x: number; y: number; width: number; height: number }[];
@@ -342,13 +348,37 @@ export async function runTool(tool: ToolId, files: File[], options: ToolOptions 
       if (!label) throw new Error('Enter watermark text.');
       const opacity = options.watermarkOpacity ?? 0.3;
       if (!Number.isFinite(opacity) || opacity <= 0 || opacity > 1) throw new Error('Watermark opacity must be between 0 and 1.');
-      const font = await source.embedFont(StandardFonts.Helvetica);
+      const size = options.watermarkSize ?? 48;
+      if (!Number.isFinite(size) || size < 8 || size > 120) throw new Error('Watermark font size must be between 8 and 120 points.');
+      const rotation = options.watermarkRotation ?? 0;
+      if (!Number.isFinite(rotation) || rotation < -180 || rotation > 180) throw new Error('Watermark angle must be between -180 and 180 degrees.');
+      const fontName = { helvetica: StandardFonts.Helvetica, times: StandardFonts.TimesRoman, courier: StandardFonts.Courier }[options.watermarkFont ?? 'helvetica'];
+      if (!fontName) throw new Error('Choose a supported watermark font.');
+      const font = await source.embedFont(fontName);
       requireFontCharacters(font, label);
-      for (const page of source.getPages()) {
+      const hex = options.watermarkColor ?? '#777777';
+      if (!/^#[0-9a-fA-F]{6}$/.test(hex)) throw new Error('Choose a valid watermark color.');
+      const color = rgb(parseInt(hex.slice(1, 3), 16) / 255, parseInt(hex.slice(3, 5), 16) / 255, parseInt(hex.slice(5, 7), 16) / 255);
+      const position = options.watermarkPosition ?? 'center';
+      const positions = ['top-left', 'top-center', 'top-right', 'middle-left', 'center', 'middle-right', 'bottom-left', 'bottom-center', 'bottom-right'];
+      if (!positions.includes(position)) throw new Error('Choose a supported watermark position.');
+      const selected = options.watermarkPages?.trim() ? parsePageRanges(options.watermarkPages, pageCount).flat() : source.getPageIndices().map((index) => index + 1);
+      if (new Set(selected).size !== selected.length) throw new Error('Select each watermark page only once.');
+      const radians = rotation * Math.PI / 180;
+      const width = font.widthOfTextAtSize(label, size);
+      const height = font.heightAtSize(size);
+      const corners = [[0, 0], [width, 0], [0, height], [width, height]].map(([x, y]) => [x * Math.cos(radians) - y * Math.sin(radians), x * Math.sin(radians) + y * Math.cos(radians)]);
+      const xs = corners.map(([x]) => x), ys = corners.map(([, y]) => y);
+      const minX = Math.min(...xs), maxX = Math.max(...xs), minY = Math.min(...ys), maxY = Math.max(...ys);
+      for (const number of selected) {
+        const page = source.getPage(number - 1);
         const box = page.getCropBox();
-        const size = Math.min(48, Math.max(18, box.width / Math.max(label.length * 0.6, 1)));
-        const width = font.widthOfTextAtSize(label, size);
-        page.drawText(label, { x: box.x + (box.width - width) / 2, y: box.y + box.height / 2, size, font, opacity });
+        const margin = 20;
+        if (maxX - minX > box.width - margin * 2 || maxY - minY > box.height - margin * 2) throw new Error(`Watermark does not fit on page ${number}. Reduce the size or angle.`);
+        const [vertical, horizontal] = position === 'center' ? ['middle', 'center'] : position.split('-');
+        const targetX = horizontal === 'left' ? box.x + margin + (maxX - minX) / 2 : horizontal === 'right' ? box.x + box.width - margin - (maxX - minX) / 2 : box.x + box.width / 2;
+        const targetY = vertical === 'bottom' ? box.y + margin + (maxY - minY) / 2 : vertical === 'top' ? box.y + box.height - margin - (maxY - minY) / 2 : box.y + box.height / 2;
+        page.drawText(label, { x: targetX - (minX + maxX) / 2, y: targetY - (minY + maxY) / 2, size, font, opacity, rotate: degrees(rotation), color });
       }
       return pdfResult(await source.save(), `${name}-watermarked.pdf`);
     }

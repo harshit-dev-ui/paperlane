@@ -39,6 +39,29 @@ describe('Phase 2 local PDF tools', () => {
     expect(await pageText(await result.blob.arrayBuffer(), 1)).toContain('DRAFT');
   });
 
+  it('applies watermark settings only to selected pages and preserves original text', async () => {
+    const result = await runTool('watermark', [await samplePdf()], { watermarkText: 'PRIVATE', watermarkFont: 'courier', watermarkSize: 24, watermarkRotation: 45, watermarkPosition: 'top-right', watermarkColor: '#cc0000', watermarkOpacity: 0.6, watermarkPages: '2' });
+    const bytes = await result.blob.arrayBuffer();
+    expect(await pageText(bytes, 1)).toBe('Original 1');
+    expect(await pageText(bytes, 2)).toContain('PRIVATE');
+    const pdfjs = await import('pdfjs-dist/legacy/build/pdf.mjs');
+    const task = pdfjs.getDocument({ data: new Uint8Array(bytes), useSystemFonts: true });
+    try {
+      const page = await (await task.promise).getPage(2);
+      const item = (await page.getTextContent()).items.find((entry) => 'str' in entry && entry.str === 'PRIVATE');
+      expect(item && 'transform' in item ? item.transform[1] : 0).toBeGreaterThan(0);
+      expect(item && 'transform' in item ? item.transform[4] : 0).toBeGreaterThan(200);
+      expect(item && 'transform' in item ? item.transform[5] : 0).toBeGreaterThan(400);
+    } finally { await task.destroy(); }
+  });
+
+  it('rejects watermark settings that cannot fit or select valid pages', async () => {
+    const file = await samplePdf();
+    await expect(runTool('watermark', [file], { watermarkText: 'DRAFT', watermarkPages: '3' })).rejects.toThrow(/outside this document/);
+    await expect(runTool('watermark', [file], { watermarkText: 'DRAFT', watermarkPages: '1,1' })).rejects.toThrow(/only once/);
+    await expect(runTool('watermark', [file], { watermarkText: 'A'.repeat(120), watermarkSize: 120 })).rejects.toThrow(/does not fit/);
+  });
+
   it('crops visible page boxes without deleting original content', async () => {
     const result = await runTool('crop', [await samplePdf()], { cropMargin: 20 });
     const pdf = await PDFDocument.load(await result.blob.arrayBuffer());
