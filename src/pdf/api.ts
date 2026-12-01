@@ -33,6 +33,7 @@ export interface ToolOptions {
   pageOrder?: number[];
   removePages?: number[];
   rotation?: 90 | 180 | 270;
+  rotationPages?: string;
   imageFormat?: 'jpg' | 'png';
   imageWidth?: number;
   imageQuality?: number;
@@ -354,10 +355,14 @@ export async function runTool(tool: ToolId, files: File[], options: ToolOptions 
     }
     case 'rotate': {
       const angle = options.rotation ?? 90;
+      if (![90, 180, 270].includes(angle)) throw new Error('Choose a supported rotation angle.');
+      const selected = options.rotationPages?.trim() ? parsePageRanges(options.rotationPages, pageCount).flat() : source.getPageIndices().map((index) => index + 1);
+      if (new Set(selected).size !== selected.length) throw new Error('Select each rotation page only once.');
+      const chosen = new Set(selected);
       const output = await PDFDocument.create();
       const pages = await output.copyPages(source, source.getPageIndices());
-      for (const page of pages) {
-        page.setRotation(degrees((page.getRotation().angle + angle) % 360));
+      for (const [index, page] of pages.entries()) {
+        if (chosen.has(index + 1)) page.setRotation(degrees((page.getRotation().angle + angle) % 360));
         output.addPage(page);
       }
       return pdfResult(await output.save(), `${name}-rotated.pdf`);

@@ -104,6 +104,14 @@ describe('PDF page processing', () => {
     expect(pdf.getPages().map((page) => page.getRotation().angle)).toEqual([270, 270]);
   });
 
+  it('rotates selected pages and keeps the remaining page unchanged', async () => {
+    const source = await makePdf('source.pdf', [101, 102, 103]);
+    const result = await runTool('rotate', [source], { rotation: 180, rotationPages: '2-3' });
+    const pdf = await PDFDocument.load(await result.blob.arrayBuffer());
+    expect(pdf.getPages().map((page) => page.getRotation().angle)).toEqual([0, 180, 180]);
+    await expect(runTool('rotate', [source], { rotationPages: '1,1' })).rejects.toThrow(/only once/);
+  });
+
   it('converts local PNG files into PDF pages', async () => {
     const png = Uint8Array.from(Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+/6gAAAABJRU5ErkJggg==', 'base64'));
     const image = Object.assign(new Blob([png], { type: 'image/png' }), { name: 'pixel.png' }) as File;

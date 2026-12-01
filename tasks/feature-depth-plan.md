@@ -44,3 +44,7 @@ The first pass added controls faster than the narrow settings column could displ
 ## Image-to-PDF output review
 
 JPG-to-PDF and Scan-to-PDF now offer original, A4, or US Letter pages; automatic, portrait, or landscape orientation; margins; and contain or fill placement. Fill placement uses a PDF clipping path to keep images within the selected margins. Output tests reopen the PDF, inspect page dimensions, and check the clipping operator. This improves user control but does not complete the remaining tool rows.
+
+## Rotation selection
+
+Rotate PDF now accepts page ranges. The selected pages receive the chosen angle while other pages retain their original rotation; the generated PDF is reopened to verify that distinction. The settings use the same grouped layout as other expanded tools.

@@ -214,7 +214,16 @@ describe('PDF workspace controls', () => {
     await user.click(screen.getByRole('button', { name: '180°' }));
     await user.click(screen.getByRole('button', { name: '270°' }));
     await user.click(screen.getByRole('button', { name: 'Process Rotate PDF' }));
-    expect(pdfMocks.runTool).toHaveBeenCalledWith('rotate', [file], { rotation: 270 });
+    expect(pdfMocks.runTool).toHaveBeenCalledWith('rotate', [file], { rotation: 270, rotationPages: '' });
+  });
+
+  it('rotates only requested pages', async () => {
+    const user = openTool('rotate');
+    const file = await uploadPdf(user);
+    await user.type(screen.getByRole('textbox', { name: 'Pages to rotate' }), '2-3');
+    await user.click(screen.getByRole('button', { name: '180°' }));
+    await user.click(screen.getByRole('button', { name: 'Process Rotate PDF' }));
+    expect(pdfMocks.runTool).toHaveBeenCalledWith('rotate', [file], { rotation: 180, rotationPages: '2-3' });
   });
 
   it('switches JPG and PNG output for PDF to image', async () => {
