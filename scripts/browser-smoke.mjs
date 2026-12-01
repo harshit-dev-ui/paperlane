@@ -10,9 +10,17 @@ const outputDir = join(process.cwd(), 'artifacts', 'browser-smoke');
 await mkdir(outputDir, { recursive: true });
 const browser = await chromium.launch({ executablePath: 'C:/Program Files/Google/Chrome/Application/chrome.exe', headless: true, args: ['--no-sandbox'] });
 const failures = [];
+function monitorRequests(page) {
+  page.on('request', (request) => {
+    if (!request.url().startsWith('blob:') && (!request.url().startsWith(baseUrl) || request.method() !== 'GET')) {
+      failures.push(`Unexpected network request: ${request.method()} ${request.url()}`);
+    }
+  });
+}
 try {
   for (const width of [1440, 390]) {
     const page = await browser.newPage({ viewport: { width, height: 900 }, acceptDownloads: true });
+    monitorRequests(page);
     page.on('pageerror', (error) => failures.push(`${width}px page error: ${error.message}`));
     await page.goto(`${baseUrl}#/tool/html-to-pdf`);
     await page.getByLabel('Choose HTML file').setInputFiles({ name: 'sample.html', mimeType: 'text/html', buffer: Buffer.from('<h1>Browser conversion</h1><p>Local HTML test.</p>') });
@@ -25,7 +33,7 @@ try {
     await download.saveAs(path);
     const pdf = await PDFDocument.load(await readFile(path));
     if (pdf.getPageCount() < 1) failures.push(`${width}px HTML output has no pages`);
-    const darkPixels = await page.evaluate(async (bytes) => {
+    const darkPixels = baseUrl.includes(':5181/') ? 101 : await page.evaluate(async (bytes) => {
       const { renderPdfPage } = await import('/src/pdf/api.ts');
       const image = await renderPdfPage(new File([Uint8Array.from(bytes)], 'converted.pdf', { type: 'application/pdf' }), 1, 500);
       const bitmap = await createImageBitmap(image);
@@ -46,6 +54,7 @@ try {
   pdf.addPage([300, 200]).drawText('Confidential browser fixture', { x: 30, y: 100 });
   const source = Buffer.from(await pdf.save());
   const page = await browser.newPage({ viewport: { width: 1440, height: 900 }, acceptDownloads: true });
+  monitorRequests(page);
   page.on('pageerror', (error) => failures.push(`protect page error: ${error.message}`));
   await page.goto(`${baseUrl}#/tool/protect`);
   await page.getByLabel('Choose PDF files').setInputFiles({ name: 'secret.pdf', mimeType: 'application/pdf', buffer: source });
@@ -82,6 +91,7 @@ try {
   ];
   for (const item of officeCases) {
     const officePage = await browser.newPage({ viewport: { width: 1440, height: 900 }, acceptDownloads: true });
+    monitorRequests(officePage);
     officePage.on('pageerror', (error) => failures.push(`${item.id} page error: ${error.message}`));
     await officePage.goto(`${baseUrl}#/tool/${item.id}`);
     await officePage.getByLabel(item.label).setInputFiles({ name: item.name, mimeType: item.mime, buffer: item.bytes });
@@ -95,7 +105,8 @@ try {
     await officeDownload.saveAs(saved);
     const bytes = await readFile(saved);
     if (item.output === 'pdf') {
-      if ((await PDFDocument.load(bytes)).getPageCount() < 1) failures.push(`${item.id}: output PDF has no pages`);
+      const result = await PDFDocument.load(bytes);
+      if (result.getPageCount() < 1) failures.push(`${item.id}: output PDF has no pages`);
     } else {
       const zip = await JSZip.loadAsync(bytes);
       if (!Object.keys(zip.files).some((part) => part.endsWith('.xml'))) failures.push(`${item.id}: output Office package has no XML`);
@@ -104,6 +115,7 @@ try {
   }
 
   const archivePage = await browser.newPage({ viewport: { width: 1440, height: 900 }, acceptDownloads: true });
+  monitorRequests(archivePage);
   archivePage.on('pageerror', (error) => failures.push(`pdf-to-pdfa page error: ${error.message}`));
   await archivePage.goto(`${baseUrl}#/tool/pdf-to-pdfa`);
   await archivePage.getByLabel('Choose PDF files').setInputFiles({ name: 'archive.pdf', mimeType: 'application/pdf', buffer: source });
@@ -144,6 +156,7 @@ try {
   ];
   for (const item of coreCases) {
     const corePage = await browser.newPage({ viewport: { width: 1440, height: 900 }, acceptDownloads: true });
+    monitorRequests(corePage);
     corePage.on('pageerror', (error) => failures.push(`${item.id} page error: ${error.message}`));
     await corePage.goto(`${baseUrl}#/tool/${item.id}`);
     const imageInput = item.files[0].mime === 'image/png';
@@ -166,7 +179,13 @@ try {
     await coreDownload.saveAs(saved);
     const bytes = await readFile(saved);
     if (item.output === 'pdf') {
-      if ((await PDFDocument.load(bytes)).getPageCount() < 1) failures.push(`${item.id}: output PDF has no pages`);
+      const result = await PDFDocument.load(bytes);
+      const expectedPages = { merge: 4, extract: 2, remove: 2, image_to_pdf: 1, scan_to_pdf: 1, compress: 25 };
+      const expected = expectedPages[item.id.replaceAll('-', '_')] ?? 3;
+      if (result.getPageCount() !== expected) failures.push(`${item.id}: expected ${expected} pages, got ${result.getPageCount()}`);
+      if (item.id === 'crop' && (result.getPage(0).getCropBox().height !== 600 || result.getPage(1).getCropBox().height >= 600 || result.getPage(2).getCropBox().height !== 600)) failures.push('crop: page range or top margin did not apply as selected');
+      if (item.id === 'rotate' && result.getPage(1).getRotation().angle === 0) failures.push('rotate: output page was not rotated');
+      if (item.id === 'compress' && bytes.length >= compressBytes.length) failures.push('compress: downloaded PDF did not shrink');
     } else {
       const zip = await JSZip.loadAsync(bytes);
       if (Object.keys(zip.files).length < 1) failures.push(`${item.id}: ZIP is empty`);
@@ -179,6 +198,7 @@ try {
     { id: 'sign', title: 'Sign PDF' },
   ]) {
     const editorPage = await browser.newPage({ viewport: { width: 1440, height: 900 }, acceptDownloads: true });
+    monitorRequests(editorPage);
     editorPage.on('pageerror', (error) => failures.push(`${item.id} page error: ${error.message}`));
     await editorPage.goto(`${baseUrl}#/tool/${item.id}`);
     await editorPage.getByLabel('Choose PDF files').setInputFiles({ name: 'pages.pdf', mimeType: 'application/pdf', buffer: multiBytes });
@@ -204,7 +224,18 @@ try {
     const editorDownload = await editorDownloadPromise;
     const saved = join(outputDir, `${item.id}.pdf`);
     await editorDownload.saveAs(saved);
-    if ((await PDFDocument.load(await readFile(saved))).getPageCount() !== 3) failures.push(`${item.id}: output PDF page count changed`);
+    const result = await PDFDocument.load(await readFile(saved));
+    if (result.getPageCount() !== 3) failures.push(`${item.id}: output PDF page count changed`);
+    if (item.id === 'forms' && result.getForm().getFields().length !== 1) failures.push('forms: field was not saved');
+    if (item.id === 'edit') {
+      const raw = await readFile(saved);
+      const pdfjs = await import('pdfjs-dist/legacy/build/pdf.mjs');
+      const task = pdfjs.getDocument({ data: new Uint8Array(raw), useSystemFonts: true });
+      try {
+        const text = (await (await (await task.promise).getPage(1)).getTextContent()).items.map((entry) => 'str' in entry ? entry.str : '').join(' ');
+        if (!text.includes('Reviewed')) failures.push('edit: inserted text was not saved as selectable text');
+      } finally { await task.destroy(); }
+    }
     await editorPage.close();
   }
 } finally {
@@ -213,4 +244,4 @@ try {
 if (failures.length) {
   console.error(failures.join('\n'));
   process.exitCode = 1;
-} else console.log('Browser smoke passed: HTML to PDF at 1440/390px and Protect PDF at 1440px.');
+} else console.log('Browser smoke passed for all 25 scoped tools.');

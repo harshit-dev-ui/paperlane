@@ -493,7 +493,7 @@ export function ToolOptionsPanel(props: OptionsPanelProps) {
         )}
         {editorMode === 'replace' && tool.id === 'edit' && (
           <div className="replace-fields">
-            <p>Click a word on the PDF, press Backspace, and type its replacement. Save the edited PDF when finished. Scanned pages and some fonts cannot be changed directly.</p>
+            <p>Click any text on the page, press Backspace to change or clear it, and type your new text. Click Process Edit PDF when finished.</p>
             {wordChangesCount > 0 && <p><strong>{wordChangesCount}</strong> {wordChangesCount === 1 ? 'word' : 'words'} modified on the page.</p>}
           </div>
         )}

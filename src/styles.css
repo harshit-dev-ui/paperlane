@@ -1371,7 +1371,7 @@ a { color: inherit; text-decoration: none; }
   outline-offset: 1px;
 }
 .editable-word.changed {
-  background: #fff8ef;
+  background: #ffffff;
   box-shadow: inset 0 -2px var(--stamp);
 }
 .editable-word span {
@@ -1384,39 +1384,41 @@ a { color: inherit; text-decoration: none; }
 }
 .editable-word.changed span {
   left: 0;
-  bottom: 0;
+  top: 0;
+  min-width: 100%;
+  min-height: 100%;
+  display: inline-flex;
+  align-items: center;
   overflow: visible;
   width: auto;
   height: auto;
   clip: auto;
   padding: 0 2px;
-  background: #fff8ef;
+  background: #ffffff;
   color: var(--ink);
-  font: clamp(9px, 2.7cqw, 19px)/1 Helvetica, Arial, sans-serif;
+  box-shadow: inset 0 -2px var(--stamp);
 }
 .passive-word-replacement {
   position: absolute;
-  display: flex;
-  align-items: flex-end;
-  background: #fffdf8;
+  display: inline-flex;
+  align-items: center;
+  background: #ffffff;
   color: var(--ink);
   padding: 0 2px;
   box-shadow: inset 0 -2px var(--stamp);
-  font: clamp(9px, 2.7cqw, 19px)/1 Helvetica, Arial, sans-serif;
   white-space: nowrap;
 }
 .editor-inline-word {
   position: absolute;
   z-index: 4;
-  min-width: 110px;
-  max-width: 55%;
-  height: 31px;
-  padding: 3px 6px;
+  min-width: 72px;
+  max-width: 75%;
+  min-height: 24px;
+  padding: 2px 5px;
   border: 2px solid var(--stamp);
   border-radius: 3px;
-  background: #fff8ef;
+  background: #ffffff;
   color: var(--ink);
-  font: 18px/1 Helvetica, Arial, sans-serif;
   box-shadow: 0 3px 12px rgba(48, 39, 52, 0.34);
 }
 .editor-word-status {
@@ -1872,12 +1874,13 @@ a { color: inherit; text-decoration: none; }
   margin-top: 16px;
 }
 .result-check { color: var(--sage); display: grid; place-items: center; }
-.result-panel > div { display: flex; flex-direction: column; gap: 2px; min-width: 0; flex: 1; }
-.result-panel > div strong { font-size: 14px; color: var(--ink); }
-.result-panel > div span { font-size: 12px; color: #3d5d51; overflow-wrap: anywhere; }
+.result-panel > div:first-of-type { display: flex; flex-direction: column; gap: 2px; min-width: 0; flex: 1; }
+.result-panel > div:first-of-type strong { font-size: 14px; color: var(--ink); }
+.result-panel > div:first-of-type span { font-size: 12px; color: #3d5d51; overflow-wrap: anywhere; }
 .result-actions-row {
-  flex: 0 0 100%;
+  flex: 1 0 100%;
   display: flex;
+  flex-direction: row;
   flex-wrap: wrap;
   gap: 8px;
   margin-top: 4px;
@@ -1896,8 +1899,9 @@ a { color: inherit; text-decoration: none; }
 }
 .handoff-button:hover { background: #fff; }
 .result-preview {
-  flex: 0 0 100%;
+  flex: 1 0 100%;
   display: flex;
+  flex-direction: row;
   align-items: center;
   gap: 12px;
   border-top: 1px solid #c3ddd2;

@@ -94,4 +94,19 @@ describe('PDFium existing page text proof', () => {
     const words = await listEditableWords(source, 0, wasmBinary);
     expect(words.map((word) => word.text)).toEqual(['Paid', ':', '$', '50', '?']);
   });
+
+  it('detects text inside nested Form XObjects and trailing-space objects', async () => {
+    const inner = await PDFDocument.create();
+    const font = await inner.embedFont(StandardFonts.HelveticaBold);
+    inner.addPage([320, 200]).drawText('Nested Title ', { x: 24, y: 120, font, size: 16 });
+    const outer = await PDFDocument.create();
+    const [embedded] = await outer.embedPdf(inner, [0]);
+    outer.addPage([320, 200]).drawPage(embedded, { x: 0, y: 0 });
+    const source = await outer.save();
+    const wasmBinary = readFileSync(new URL('../../node_modules/@embedpdf/pdfium/dist/pdfium.wasm', import.meta.url));
+
+    const words = await listEditableWords(source, 0, wasmBinary);
+    expect(words.map((word) => word.text)).toEqual(['Nested', 'Title']);
+    expect(words[0].fontFamily).toBe('helvetica');
+  });
 });

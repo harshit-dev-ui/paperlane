@@ -110,6 +110,25 @@ describe('text-first slide and sheet imports', () => {
       expect(text).toContain('42');
     } finally { await task.destroy(); }
   });
+
+  it('keeps worksheet names and sparse cell coordinates in the PDF', async () => {
+    const zip = new JSZip();
+    const ns = 'http://schemas.openxmlformats.org/spreadsheetml/2006/main';
+    const rel = 'http://schemas.openxmlformats.org/officeDocument/2006/relationships';
+    zip.file('xl/workbook.xml', `<workbook xmlns="${ns}" xmlns:r="${rel}"><sheets><sheet name="Budget" sheetId="1" r:id="rId1"/></sheets></workbook>`);
+    zip.file('xl/_rels/workbook.xml.rels', '<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Id="rId1" Target="worksheets/sheet1.xml"/></Relationships>');
+    zip.file('xl/worksheets/sheet1.xml', `<worksheet xmlns="${ns}"><sheetData><row r="1"><c r="A1" t="inlineStr"><is><t>Item</t></is></c><c r="C1"><v>42</v></c></row></sheetData></worksheet>`);
+    const source = Object.assign(await zip.generateAsync({ type: 'blob' }), { name: 'budget.xlsx' }) as File;
+    const result = await convertXlsxToPdf(source);
+    const pdfjs = await import('pdfjs-dist/legacy/build/pdf.mjs');
+    const task = pdfjs.getDocument({ data: new Uint8Array(await readBlob(result.blob)), useSystemFonts: true });
+    try {
+      const text = (await (await (await task.promise).getPage(1)).getTextContent()).items.map((item) => 'str' in item ? item.str : '').join(' ');
+      expect(text).toContain('Worksheet Budget');
+      expect(text).toContain('A1: Item');
+      expect(text).toContain('C1: 42');
+    } finally { await task.destroy(); }
+  });
 });
 
 describe('text-first PDF exports', () => {

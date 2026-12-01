@@ -11,6 +11,24 @@ export type EditableWord = {
   y: number;
   width: number;
   height: number;
+  fontSize?: number;
+  fontFamily?: 'helvetica' | 'times' | 'courier';
+  bold?: boolean;
+  italic?: boolean;
+  embeddedFont?: boolean;
+};
+
+export type VisualWordEdit = {
+  text: string;
+  replacement: string;
+  x: number;
+  y: number;
+  width: number;
+  height: number;
+  fontSize?: number;
+  fontFamily?: 'helvetica' | 'times' | 'courier';
+  bold?: boolean;
+  italic?: boolean;
 };
 
 export type TextObjectEdit = {
@@ -18,7 +36,12 @@ export type TextObjectEdit = {
   objectIndex: number;
   originalText: string;
   replacementText: string;
+  embeddedFont?: boolean;
+  useVisualReplacement?: boolean;
+  wordEdits?: VisualWordEdit[];
 };
+
+const WORD_REGEX = /[\p{L}\p{M}\p{N}]+(?:['’\-\u2010-\u2015][\p{L}\p{M}\p{N}]+)*|[^\s]/gu;
 
 async function openPdfium(source: Uint8Array, wasmBinary: Uint8Array) {
   const pdfium = await init({ wasmBinary: wasmBinary.buffer.slice(wasmBinary.byteOffset, wasmBinary.byteOffset + wasmBinary.byteLength) } as Parameters<typeof init>[0]);
@@ -45,6 +68,75 @@ function objectText(pdfium: Awaited<ReturnType<typeof openPdfium>>['pdfium'], me
   } finally { memory.free(pointer); }
 }
 
+export function inferPdfFontStyle(baseFontName: string): { fontFamily: 'helvetica' | 'times' | 'courier'; bold: boolean; italic: boolean } {
+  const lower = baseFontName.toLowerCase();
+  const fontFamily: 'helvetica' | 'times' | 'courier' = /courier|consolas|mono|menlo|dejavu.*mono|liberation.*mono/.test(lower)
+    ? 'courier'
+    : /times|georgia|garamond|cambria|palatino|serif|minion|baskerville/.test(lower) && !/sans/.test(lower)
+      ? 'times'
+      : 'helvetica';
+  const bold = /bold|black|heavy|demi|semibold/.test(lower);
+  const italic = /italic|oblique|slant/.test(lower);
+  return { fontFamily, bold, italic };
+}
+
+function readObjectFontMeta(
+  pdfium: Awaited<ReturnType<typeof openPdfium>>['pdfium'],
+  memory: Awaited<ReturnType<typeof openPdfium>>['memory'],
+  heap: () => Uint8Array,
+  object: number,
+): { fontSize?: number; fontFamily: 'helvetica' | 'times' | 'courier'; bold: boolean; italic: boolean; embeddedFont: boolean } {
+  let fontSize: number | undefined;
+  const sizePtr = memory.malloc(4);
+  try {
+    if (pdfium.FPDFTextObj_GetFontSize(object, sizePtr)) {
+      const value = new Float32Array(heap().buffer, sizePtr, 1)[0];
+      if (Number.isFinite(value) && value > 0) fontSize = value;
+    }
+  } finally { memory.free(sizePtr); }
+
+  let embeddedFont = false;
+  let baseName = '';
+  const font = pdfium.FPDFTextObj_GetFont(object);
+  if (font) {
+    embeddedFont = pdfium.FPDFFont_GetIsEmbedded(font) !== 0;
+    const len = pdfium.FPDFFont_GetBaseFontName(font, 0, 0);
+    if (len > 0) {
+      const namePtr = memory.malloc(len);
+      try {
+        pdfium.FPDFFont_GetBaseFontName(font, namePtr, len);
+        baseName = new TextDecoder().decode(heap().slice(namePtr, namePtr + len)).replace(/\0$/, '');
+      } finally { memory.free(namePtr); }
+    }
+  }
+  const style = inferPdfFontStyle(baseName);
+  return { fontSize, embeddedFont, ...style };
+}
+
+function collectTextObjectIndices(
+  pdfium: Awaited<ReturnType<typeof openPdfium>>['pdfium'],
+  page: number,
+): Map<number, number> {
+  const objectIndices = new Map<number, number>();
+  const visitForm = (formObj: number, depth: number) => {
+    if (depth > 8) return;
+    const count = pdfium.FPDFFormObj_CountObjects(formObj);
+    for (let i = 0; i < count; i++) {
+      const sub = pdfium.FPDFFormObj_GetObject(formObj, i);
+      const type = pdfium.FPDFPageObj_GetType(sub);
+      if (type === 1 && !objectIndices.has(sub)) objectIndices.set(sub, -1);
+      else if (type === 5) visitForm(sub, depth + 1);
+    }
+  };
+  for (let index = 0; index < pdfium.FPDFPage_CountObjects(page); index++) {
+    const object = pdfium.FPDFPage_GetObject(page, index);
+    const type = pdfium.FPDFPageObj_GetType(object);
+    if (type === 1) objectIndices.set(object, index);
+    else if (type === 5) visitForm(object, 1);
+  }
+  return objectIndices;
+}
+
 export async function listEditableWords(source: Uint8Array, pageIndex: number, wasmBinary: Uint8Array): Promise<EditableWord[]> {
   const { pdfium, memory, heap, document, close } = await openPdfium(source, wasmBinary);
   try {
@@ -54,11 +146,7 @@ export async function listEditableWords(source: Uint8Array, pageIndex: number, w
       const textPage = pdfium.FPDFText_LoadPage(page);
       if (!textPage) throw new Error('Could not read text on this PDF page.');
       try {
-        const objectIndices = new Map<number, number>();
-        for (let index = 0; index < pdfium.FPDFPage_CountObjects(page); index++) {
-          const object = pdfium.FPDFPage_GetObject(page, index);
-          if (pdfium.FPDFPageObj_GetType(object) === 1) objectIndices.set(object, index);
-        }
+        const objectIndices = collectTextObjectIndices(pdfium, page);
         const boundsPointer = memory.malloc(32);
         const chars = new Map<number, { text: string; box: { x: number; y: number; right: number; top: number } | null }[]>();
         try {
@@ -75,23 +163,46 @@ export async function listEditableWords(source: Uint8Array, pageIndex: number, w
             chars.set(object, list);
           }
         } finally { memory.free(boundsPointer); }
+
         const words: EditableWord[] = [];
         for (const [object, list] of chars) {
-          const text = objectText(pdfium, memory, heap, object, textPage);
-          if (!text || list.map((char) => char.text).join('') !== text) continue;
-          for (const match of text.matchAll(/[\p{L}\p{M}\p{N}]+(?:['’\-\u2010-\u2015][\p{L}\p{M}\p{N}]+)*|[^\s]/gu)) {
+          const objIndex = objectIndices.get(object) ?? -1;
+          const rawObjectText = objectText(pdfium, memory, heap, object, textPage);
+          const charString = list.map((char) => char.text).join('');
+          const sourceText = rawObjectText && charString === rawObjectText ? rawObjectText : charString;
+          if (!sourceText.trim()) continue;
+          const exactObjectSync = Boolean(rawObjectText && charString === rawObjectText);
+          const meta = readObjectFontMeta(pdfium, memory, heap, object);
+
+          for (const match of sourceText.matchAll(WORD_REGEX)) {
             const start = match.index;
             const end = start + match[0].length;
-            const firstCharacter = Array.from(text.slice(0, start)).length;
+            const firstCharacter = Array.from(sourceText.slice(0, start)).length;
             const characterCount = Array.from(match[0]).length;
             const boxes = list.slice(firstCharacter, firstCharacter + characterCount).map((char) => char.box);
-            if (boxes.some((box) => !box)) continue;
+            if (!boxes.length || boxes.some((box) => !box)) continue;
             const left = Math.min(...boxes.map((box) => box!.x));
             const right = Math.max(...boxes.map((box) => box!.right));
             const bottom = Math.min(...boxes.map((box) => box!.y));
             const top = Math.max(...boxes.map((box) => box!.top));
             if (![left, right, bottom, top].every(Number.isFinite) || right <= left || top <= bottom) continue;
-            words.push({ pageIndex, objectIndex: objectIndices.get(object)!, objectText: text, start, end, text: match[0], x: left, y: bottom, width: right - left, height: top - bottom });
+            words.push({
+              pageIndex,
+              objectIndex: exactObjectSync ? objIndex : -1,
+              objectText: exactObjectSync ? rawObjectText : charString,
+              start,
+              end,
+              text: match[0],
+              x: left,
+              y: bottom,
+              width: right - left,
+              height: top - bottom,
+              fontSize: meta.fontSize ?? (top - bottom),
+              fontFamily: meta.fontFamily,
+              bold: meta.bold,
+              italic: meta.italic,
+              embeddedFont: exactObjectSync ? meta.embeddedFont : true,
+            });
           }
         }
         return words;

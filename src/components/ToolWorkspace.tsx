@@ -130,6 +130,28 @@ const HANDOFF_TARGETS: { id: ToolId; label: string }[] = [
   { id: 'protect', label: 'Protect' },
 ];
 
+function wordIdentity(w: EditableWord): string {
+  return w.objectIndex >= 0
+    ? `${w.pageIndex}:${w.objectIndex}:${w.start}`
+    : `${w.pageIndex}:fb:${Math.round(w.x * 10)}:${Math.round(w.y * 10)}:${w.start}`;
+}
+
+function wordFontCss(word: EditableWord, pageWidth: number): React.CSSProperties {
+  const family = word.fontFamily === 'times'
+    ? 'Georgia, "Times New Roman", serif'
+    : word.fontFamily === 'courier'
+      ? '"Courier New", monospace'
+      : 'Helvetica, Arial, sans-serif';
+  const pt = Math.max(8, Math.min(72, word.fontSize ?? word.height));
+  return {
+    fontFamily: family,
+    fontSize: `${(pt / Math.max(1, pageWidth)) * 100}cqw`,
+    fontWeight: word.bold ? 700 : 400,
+    fontStyle: word.italic ? 'italic' : 'normal',
+    lineHeight: 1,
+  };
+}
+
 export function ToolWorkspace({
   tool,
   initialFile,
@@ -270,7 +292,7 @@ export function ToolWorkspace({
   }, [files]);
 
   useEffect(() => { if (textDraft) inlineTextRef.current?.focus(); }, [textDraft?.page, textDraft?.x, textDraft?.y]);
-  useEffect(() => { if (wordDraft) { inlineWordRef.current?.focus(); inlineWordRef.current?.select(); } }, [wordDraft?.word.pageIndex, wordDraft?.word.objectIndex, wordDraft?.word.start]);
+  useEffect(() => { if (wordDraft) { inlineWordRef.current?.focus(); inlineWordRef.current?.select(); } }, [wordDraft ? wordIdentity(wordDraft.word) : '']);
 
   useEffect(() => {
     let active = true;
@@ -704,13 +726,14 @@ export function ToolWorkspace({
   function commitWordDraft() {
     if (!wordDraft) return;
     const replacement = wordDraft.value.trim();
-    if (!replacement || /[\u0000-\u001f\u007f]/.test(replacement)) {
-      setWordError('Type visible replacement text. Some PDF fonts may reject unsupported characters.');
+    if (/[\u0000-\u001f\u007f]/.test(replacement)) {
+      setWordError('Use visible text characters without control codes.');
       return;
     }
     const selected = wordDraft.word;
+    const selectedId = wordIdentity(selected);
     setWordChanges((current) => {
-      const others = current.filter(({ word }) => word.pageIndex !== selected.pageIndex || word.objectIndex !== selected.objectIndex || word.start !== selected.start);
+      const others = current.filter(({ word }) => wordIdentity(word) !== selectedId);
       return replacement === selected.text ? others : [...others, { word: selected, replacement }];
     });
     setWordError('');
@@ -718,24 +741,51 @@ export function ToolWorkspace({
     clearResultToLive();
   }
 
-  function selectedWordText(word: EditableWord): string {
-    return wordChanges.find((change) => change.word.pageIndex === word.pageIndex && change.word.objectIndex === word.objectIndex && change.word.start === word.start)?.replacement ?? word.text;
-  }
-
   function textObjectEdits(): TextObjectEdit[] {
-    const groups = new Map<string, { word: EditableWord; replacements: { start: number; end: number; text: string }[] }>();
+    const groups = new Map<string, { word: EditableWord; items: { word: EditableWord; replacement: string }[] }>();
     for (const change of wordChanges) {
-      const key = `${change.word.pageIndex}:${change.word.objectIndex}`;
-      const group = groups.get(key) ?? { word: change.word, replacements: [] };
-      group.replacements.push({ start: change.word.start, end: change.word.end, text: change.replacement });
+      const key = change.word.objectIndex >= 0
+        ? `${change.word.pageIndex}:${change.word.objectIndex}`
+        : `fb:${wordIdentity(change.word)}`;
+      const group = groups.get(key) ?? { word: change.word, items: [] };
+      group.items.push(change);
       groups.set(key, group);
     }
-    return Array.from(groups.values(), ({ word, replacements }) => ({
-      pageIndex: word.pageIndex,
-      objectIndex: word.objectIndex,
-      originalText: word.objectText,
-      replacementText: replacements.sort((a, b) => b.start - a.start).reduce((text, replacement) => text.slice(0, replacement.start) + replacement.text + text.slice(replacement.end), word.objectText),
-    }));
+    return Array.from(groups.values(), ({ word, items }) => {
+      const replacementText = items
+        .slice()
+        .sort((a, b) => b.word.start - a.word.start)
+        .reduce((text, item) => text.slice(0, item.word.start) + item.replacement + text.slice(item.word.end), word.objectText);
+      const needsVisualMeta = word.objectIndex < 0 || Boolean(word.embeddedFont) || items.some((i) => !i.replacement.trim());
+      if (!needsVisualMeta) {
+        return {
+          pageIndex: word.pageIndex,
+          objectIndex: word.objectIndex,
+          originalText: word.objectText,
+          replacementText,
+        };
+      }
+      return {
+        pageIndex: word.pageIndex,
+        objectIndex: word.objectIndex,
+        originalText: word.objectText,
+        replacementText,
+        ...(word.embeddedFont ? { embeddedFont: true } : {}),
+        ...(word.objectIndex < 0 ? { useVisualReplacement: true } : {}),
+        wordEdits: items.map(({ word: w, replacement }) => ({
+          text: w.text,
+          replacement,
+          x: w.x,
+          y: w.y,
+          width: w.width,
+          height: w.height,
+          fontSize: w.fontSize,
+          fontFamily: w.fontFamily,
+          bold: w.bold,
+          italic: w.italic,
+        })),
+      };
+    });
   }
 
   function importEditorImage(file?: File) {
@@ -889,37 +939,38 @@ export function ToolWorkspace({
   const liveSummary = useMemo(() => {
     if (viewMode === 'applied' && result?.previewFile) return 'Applied output';
     if (viewMode === 'original') return 'Original source';
+    if (!input.isPdf && !imagesOnly) return 'Source file';
     switch (tool.id) {
       case 'rotate':
-        return `Live Â· +${rotation}Â°${range.trim() ? ` (${range})` : ' all pages'}`;
+        return `Live · +${rotation}°${range.trim() ? ` (${range})` : ' all pages'}`;
       case 'watermark':
-        return watermarkText.trim() ? `Live Â· "${watermarkText.trim()}"` : 'Live preview';
+        return watermarkText.trim() ? `Live · "${watermarkText.trim()}"` : 'Live preview';
       case 'page-numbers':
-        return `Live Â· ${pageNumberSettings.prefix}${pageNumberStart}${pageNumberSettings.suffix}â€¦`;
+        return `Live · ${pageNumberSettings.prefix}${pageNumberStart}${pageNumberSettings.suffix}…`;
       case 'crop':
-        return `Live Â· ${cropDifferent ? `${cropMargins.top}/${cropMargins.right}/${cropMargins.bottom}/${cropMargins.left}` : cropMargin} pt trim`;
+        return `Live · ${cropDifferent ? `${cropMargins.top}/${cropMargins.right}/${cropMargins.bottom}/${cropMargins.left}` : cropMargin} pt trim`;
       case 'remove':
         return removedPages.length
-          ? `Live Â· ${removedPages.length} removed (${Math.max(0, (pageCount ?? 0) - removedPages.length)} kept)`
-          : 'Live Â· No pages marked';
+          ? `Live · ${removedPages.length} removed (${Math.max(0, (pageCount ?? 0) - removedPages.length)} kept)`
+          : 'Live · No pages marked';
       case 'organize':
-        return pageOrder.length ? `Live Â· Order: ${pageOrder.slice(0, 6).join(', ')}${pageOrder.length > 6 ? 'â€¦' : ''}` : 'Live preview';
+        return pageOrder.length ? `Live · Order: ${pageOrder.slice(0, 6).join(', ')}${pageOrder.length > 6 ? '…' : ''}` : 'Live preview';
       case 'extract':
-        return rangeIsValid(range, pageCount) ? `Live Â· ${selectedPagesList(range, pageCount).length} selected` : 'Live preview';
+        return rangeIsValid(range, pageCount) ? `Live · ${selectedPagesList(range, pageCount).length} selected` : 'Live preview';
       case 'split': {
         const groups = parseRangeGroupsSafe(range, pageCount);
-        return groups ? `Live Â· ${groups.length} split parts` : 'Live preview';
+        return groups ? `Live · ${groups.length} split parts` : 'Live preview';
       }
       case 'edit':
       case 'sign':
-        return `Live Â· ${annotations.length} ${annotations.length === 1 ? 'mark' : 'marks'}${newFormFields.length ? ` Â· ${newFormFields.length} ${newFormFields.length === 1 ? 'field' : 'fields'}` : ''}${wordChanges.length ? ` Â· ${wordChanges.length} words` : ''}`;
+        return `Live · ${annotations.length} ${annotations.length === 1 ? 'mark' : 'marks'}${newFormFields.length ? ` · ${newFormFields.length} ${newFormFields.length === 1 ? 'field' : 'fields'}` : ''}${wordChanges.length ? ` · ${wordChanges.length} words` : ''}`;
       case 'forms': {
         const filled = Object.values(formValues).filter((v) => v.trim().length > 0).length;
-        return `Live Â· ${filled} filled Â· ${newFormFields.length} new`;
+        return `Live · ${filled} filled · ${newFormFields.length} new`;
       }
       case 'image-to-pdf':
       case 'scan-to-pdf':
-        return `Live Â· ${imagePdfSettings.pageSize.toUpperCase()} Â· ${imagePdfSettings.fit}`;
+        return `Live · ${imagePdfSettings.pageSize.toUpperCase()} · ${imagePdfSettings.fit}`;
       default:
         return 'Live preview';
     }
@@ -927,7 +978,7 @@ export function ToolWorkspace({
     annotations.length, cropDifferent, cropMargin, cropMargins, formValues, imagePdfSettings.fit,
     imagePdfSettings.pageSize, newFormFields.length, pageCount, pageNumberSettings.prefix,
     pageNumberSettings.suffix, pageNumberStart, pageOrder, range, removedPages.length,
-    result?.previewFile, rotation, tool.id, viewMode, watermarkText, wordChanges.length,
+    result?.previewFile, rotation, tool.id, viewMode, watermarkText, wordChanges.length, input.isPdf, imagesOnly,
   ]);
 
   // Determine active source page when organizing or viewing applied result
@@ -968,7 +1019,7 @@ export function ToolWorkspace({
       let badge: string | undefined;
       let badgeTone: RailPageMeta['badgeTone'] = 'default';
       if (isRemoved) { badge = 'Del'; badgeTone = 'removed'; }
-      else if (rot) { badge = `${rot}Â°`; }
+      else if (rot) { badge = `${rot}°`; }
       else if (editCount > 0) { badge = `${editCount}`; badgeTone = 'edited'; }
       else if (splitIndex >= 0) { badge = `Pt ${splitIndex + 1}`; badgeTone = 'split'; }
 
@@ -1095,7 +1146,7 @@ export function ToolWorkspace({
                       <div className="file-detail">
                         <strong title={file.name}>{file.name}</strong>
                         <span className="tabular">
-                          {formatBytes(file.size)}{fileInfo[index]?.pages ? ` Â· ${fileInfo[index].pages} pages` : ''}
+                          {formatBytes(file.size)}{fileInfo[index]?.pages ? ` · ${fileInfo[index].pages} pages` : ''}
                         </span>
                         {fileInfo[index]?.error && <span className="inline-error">{fileInfo[index].error}</span>}
                       </div>
@@ -1143,14 +1194,16 @@ export function ToolWorkspace({
                   </div>
 
                   <div className="studio-controls">
-                    {(singleFile || imagesOnly || result?.previewFile) && (
+                    {(input.isPdf || imagesOnly || result?.previewFile) && (
                       <div className="view-mode-switch" role="group" aria-label="Preview mode">
-                        <button type="button" className={viewMode === 'live' ? 'active' : ''} aria-pressed={viewMode === 'live'} onClick={() => setViewMode('live')}>
-                          Live preview
-                        </button>
-                        <button type="button" className={viewMode === 'original' ? 'active' : ''} aria-pressed={viewMode === 'original'} onClick={() => setViewMode('original')}>
-                          Original
-                        </button>
+                        {(input.isPdf || imagesOnly) && <>
+                          <button type="button" className={viewMode === 'live' ? 'active' : ''} aria-pressed={viewMode === 'live'} onClick={() => setViewMode('live')}>
+                            Live preview
+                          </button>
+                          <button type="button" className={viewMode === 'original' ? 'active' : ''} aria-pressed={viewMode === 'original'} onClick={() => setViewMode('original')}>
+                            Original
+                          </button>
+                        </>}
                         {result?.previewFile && (
                           <button type="button" className={viewMode === 'applied' ? 'active' : ''} aria-pressed={viewMode === 'applied'} onClick={() => setViewMode('applied')}>
                             Applied output
@@ -1197,7 +1250,7 @@ export function ToolWorkspace({
                     {files.map((file, index) => (
                       <figure className="document-sheet image-sheet" key={`${file.name}-${index}`}>
                         <ImageSheetPreview file={file} settings={imagePdfSettings} showOriginal={viewMode === 'original'} />
-                        <figcaption>Page {index + 1} Â· {file.name}</figcaption>
+                        <figcaption>Page {index + 1} · {file.name}</figcaption>
                       </figure>
                     ))}
                   </div>
@@ -1312,7 +1365,7 @@ export function ToolWorkspace({
                           )}
                         </div>
                       ) : (
-                        <p>Preparing page previewâ€¦</p>
+                        <p>Preparing page preview…</p>
                       )}
                     </div>
                   </div>
@@ -1380,6 +1433,7 @@ export function ToolWorkspace({
                     <div className="editor-tool-grid" role="group" aria-label="Editing tools">
                       {([
                         { mode: 'select', label: 'Select', icon: <MousePointer2 size={14} /> },
+                        { mode: 'replace', label: 'Edit existing text', icon: <Pencil size={14} /> },
                         { mode: 'text', label: 'Text', icon: <Type size={14} /> },
                         { mode: 'highlight', label: 'Highlight', icon: <Highlighter size={14} /> },
                         { mode: 'rectangle', label: 'Rectangle', icon: <Square size={14} /> },
@@ -1388,7 +1442,6 @@ export function ToolWorkspace({
                         { mode: 'ink', label: 'Draw', icon: <PenLine size={14} /> },
                         { mode: 'signature', label: 'Signature', icon: <Signature size={14} /> },
                         { mode: 'field', label: 'Insert field', icon: <TextCursorInput size={14} /> },
-                        { mode: 'replace', label: 'Edit existing text', icon: <Pencil size={14} /> },
                       ] as const).map(({ mode, label, icon }) => (
                         <button
                           key={mode}
@@ -1537,13 +1590,14 @@ export function ToolWorkspace({
                               .filter((change) => change.word.pageIndex === editorPage - 1)
                               .map(({ word, replacement }) => (
                                 <span
-                                  key={`passive-${word.pageIndex}:${word.objectIndex}:${word.start}`}
+                                  key={`passive-${wordIdentity(word)}`}
                                   className="passive-word-replacement"
                                   style={{
                                     left: `${word.x / pageSizes[editorPage - 1].width * 100}%`,
                                     top: `${(pageSizes[editorPage - 1].height - word.y - word.height) / pageSizes[editorPage - 1].height * 100}%`,
                                     minWidth: `${word.width / pageSizes[editorPage - 1].width * 100}%`,
-                                    height: `${word.height / pageSizes[editorPage - 1].height * 100}%`,
+                                    minHeight: `${word.height / pageSizes[editorPage - 1].height * 100}%`,
+                                    ...wordFontCss(word, pageSizes[editorPage - 1].width),
                                   }}
                                 >
                                   {replacement}
@@ -1553,24 +1607,29 @@ export function ToolWorkspace({
                         )}
                         {viewMode !== 'original' && editorMode === 'replace' && (
                           <div className="editable-word-layer">
-                            {editableWords.map((word) => (
-                              <button
-                                key={`${word.pageIndex}:${word.objectIndex}:${word.start}`}
-                                type="button"
-                                className={`editable-word ${wordChanges.some((change) => change.word.pageIndex === word.pageIndex && change.word.objectIndex === word.objectIndex && change.word.start === word.start) ? 'changed' : ''}`}
-                                aria-label={`Edit word ${selectedWordText(word)}`}
-                                title={selectedWordText(word)}
-                                style={{
-                                  left: `${word.x / pageSizes[editorPage - 1].width * 100}%`,
-                                  top: `${(pageSizes[editorPage - 1].height - word.y - word.height) / pageSizes[editorPage - 1].height * 100}%`,
-                                  width: `${word.width / pageSizes[editorPage - 1].width * 100}%`,
-                                  height: `${word.height / pageSizes[editorPage - 1].height * 100}%`,
-                                }}
-                                onClick={(event) => { event.stopPropagation(); setWordDraft({ word, value: selectedWordText(word) }); }}
-                              >
-                                <span>{selectedWordText(word)}</span>
-                              </button>
-                            ))}
+                            {editableWords.map((word) => {
+                              const wid = wordIdentity(word);
+                              const changedEntry = wordChanges.find((change) => wordIdentity(change.word) === wid);
+                              const display = changedEntry ? changedEntry.replacement : word.text;
+                              return (
+                                <button
+                                  key={wid}
+                                  type="button"
+                                  className={`editable-word ${changedEntry ? 'changed' : ''}`}
+                                  aria-label={changedEntry && !display ? `Edit word (removed ${word.text})` : `Edit word ${display}`}
+                                  title={display || `(removed: ${word.text})`}
+                                  style={{
+                                    left: `${word.x / pageSizes[editorPage - 1].width * 100}%`,
+                                    top: `${(pageSizes[editorPage - 1].height - word.y - word.height) / pageSizes[editorPage - 1].height * 100}%`,
+                                    width: `${word.width / pageSizes[editorPage - 1].width * 100}%`,
+                                    height: `${word.height / pageSizes[editorPage - 1].height * 100}%`,
+                                  }}
+                                  onClick={(event) => { event.stopPropagation(); setWordDraft({ word, value: display }); }}
+                                >
+                                  <span style={changedEntry ? wordFontCss(word, pageSizes[editorPage - 1].width) : undefined}>{display}</span>
+                                </button>
+                              );
+                            })}
                           </div>
                         )}
                       </div>
@@ -1601,7 +1660,12 @@ export function ToolWorkspace({
                     aria-label="Edit selected word"
                     maxLength={200}
                     value={wordDraft.value}
-                    style={{ left: `${wordDraft.word.x / pageSizes[editorPage - 1].width * 100}%`, top: `${(pageSizes[editorPage - 1].height - wordDraft.word.y - wordDraft.word.height) / pageSizes[editorPage - 1].height * 100}%` }}
+                    style={{
+                      left: `${wordDraft.word.x / pageSizes[editorPage - 1].width * 100}%`,
+                      top: `${(pageSizes[editorPage - 1].height - wordDraft.word.y - wordDraft.word.height) / pageSizes[editorPage - 1].height * 100}%`,
+                      minWidth: `${Math.max(12, wordDraft.word.width / pageSizes[editorPage - 1].width * 100)}%`,
+                      ...wordFontCss(wordDraft.word, pageSizes[editorPage - 1].width),
+                    }}
                     onChange={(event) => setWordDraft((current) => current ? { ...current, value: event.target.value } : null)}
                     onBlur={commitWordDraft}
                     onClick={(event) => event.stopPropagation()}
@@ -1611,7 +1675,7 @@ export function ToolWorkspace({
                 )}
                 {editorMode === 'replace' && (
                   <p className="editor-word-status" role="status">
-                    {wordLoading ? 'Finding editable wordsâ€¦' : wordError || (editableWords.length ? `${editableWords.length} editable words on this page. Click one to change it.` : 'No editable text was found on this page. Scanned pages need OCR.')}
+                    {wordLoading ? 'Finding editable words…' : wordError || (editableWords.length ? `${editableWords.length} editable words on this page. Click one to change it.` : 'No editable text was found on this page. Scanned pages need OCR.')}
                   </p>
                 )}
                 <p className="editor-hint">
@@ -1879,7 +1943,7 @@ export function ToolWorkspace({
               </fieldset>
               {error && <div className="error-banner" role="alert">{error}</div>}
               <button className="primary-button process-button" disabled={!canRun} onClick={process}>
-                {busy ? 'Processing locallyâ€¦' : `Process ${tool.title}`}
+                {busy ? 'Processing locally…' : `Process ${tool.title}`}
               </button>
               {!canRun && !busy && files.length > 0 && !error && (
                 <p className="action-hint">
@@ -1900,9 +1964,9 @@ export function ToolWorkspace({
                   <div>
                     <strong>Your file is ready</strong>
                     <span className="tabular">
-                      {result.filename} Â· {formatBytes(result.size)}
+                      {result.filename} · {formatBytes(result.size)}
                       {tool.id === 'compress' && files[0]
-                        ? ` Â· ${formatBytes(files[0].size - result.size)} smaller (${Math.round((1 - result.size / files[0].size) * 100)}%)`
+                        ? ` · ${formatBytes(files[0].size - result.size)} smaller (${Math.round((1 - result.size / files[0].size) * 100)}%)`
                         : ''}
                     </span>
                   </div>

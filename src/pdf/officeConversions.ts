@@ -147,20 +147,22 @@ export async function convertXlsxToPdf(file: File): Promise<ConversionResult> {
   const zip = await JSZip.loadAsync(await bytesOf(file));
   const sheetNames = await orderedParts(zip, indexedParts(zip, /^xl\/worksheets\/sheet\d+\.xml$/), 'xl/workbook.xml', 'xl/_rels/workbook.xml.rels', SPREADSHEET_NS, 'sheet');
   if (!sheetNames.length) throw new Error('No worksheets were found in this XLSX.');
+  const workbookXml = await zip.file('xl/workbook.xml')?.async('string');
+  const displayNames = workbookXml ? Array.from(parseXml(workbookXml).getElementsByTagNameNS(SPREADSHEET_NS, 'sheet')).map((sheet) => sheet.getAttribute('name') ?? '') : [];
   const sharedXml = await zip.file('xl/sharedStrings.xml')?.async('string');
   const sharedStrings = sharedXml ? Array.from(parseXml(sharedXml).getElementsByTagNameNS(SPREADSHEET_NS, 'si')).map((item) =>
     Array.from(item.getElementsByTagNameNS(SPREADSHEET_NS, 't')).map((text) => text.textContent ?? '').join(''),
   ) : [];
   const paragraphs: string[] = [];
-  for (const sheetName of sheetNames) {
-    paragraphs.push(`Worksheet ${sheetName.match(/(\d+)\.xml$/)?.[1]}`);
+  for (const [sheetIndex, sheetName] of sheetNames.entries()) {
+    paragraphs.push(`Worksheet ${displayNames[sheetIndex] || sheetName.match(/(\d+)\.xml$/)?.[1]}`);
     const document = parseXml(await zip.file(sheetName)!.async('string'));
     for (const row of Array.from(document.getElementsByTagNameNS(SPREADSHEET_NS, 'row'))) {
       const values = Array.from(row.getElementsByTagNameNS(SPREADSHEET_NS, 'c')).map((cell) => {
         const value = cell.getElementsByTagNameNS(SPREADSHEET_NS, 'v')[0]?.textContent ?? '';
-        if (cell.getAttribute('t') === 's') return sharedStrings[Number(value)] ?? '';
-        if (cell.getAttribute('t') === 'inlineStr') return cell.getElementsByTagNameNS(SPREADSHEET_NS, 't')[0]?.textContent ?? '';
-        return value;
+        const cellValue = cell.getAttribute('t') === 's' ? sharedStrings[Number(value)] ?? ''
+          : cell.getAttribute('t') === 'inlineStr' ? cell.getElementsByTagNameNS(SPREADSHEET_NS, 't')[0]?.textContent ?? '' : value;
+        return `${cell.getAttribute('r') ?? '?'}: ${cellValue}`;
       });
       paragraphs.push(values.join('  |  '));
     }

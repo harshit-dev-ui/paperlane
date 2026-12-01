@@ -2,7 +2,7 @@ import JSZip from 'jszip';
 import { clip, degrees, endPath, PDFDocument, PDFTextField, popGraphicsState, pushGraphicsState, rectangle, rgb, StandardFonts, type PDFFont } from 'pdf-lib';
 import pdfWorkerUrl from 'pdfjs-dist/build/pdf.worker.min.mjs?url';
 import pdfiumWasmUrl from '@embedpdf/pdfium/pdfium.wasm?url';
-import type { EditableWord, TextObjectEdit } from './existingTextProof';
+import { inferPdfFontStyle, type EditableWord, type TextObjectEdit, type VisualWordEdit } from './existingTextProof';
 
 export type ToolId =
   | 'merge'
@@ -301,16 +301,107 @@ function pdfiumBinary(): Promise<Uint8Array> {
   return pdfiumBinaryPromise;
 }
 
+const FALLBACK_WORD_REGEX = /[\p{L}\p{M}\p{N}]+(?:['’\-\u2010-\u2015][\p{L}\p{M}\p{N}]+)*|[^\s]/gu;
+
+function normalizeCropWord(word: EditableWord, crop: { x: number; y: number }): EditableWord {
+  if (!crop.x && !crop.y) return word;
+  return { ...word, x: word.x - crop.x, y: word.y - crop.y };
+}
+
+function overlapsExistingWord(candidate: { x: number; y: number; width: number; height: number }, existing: EditableWord[]): boolean {
+  const cx = candidate.x + candidate.width / 2;
+  const cy = candidate.y + candidate.height / 2;
+  return existing.some((word) => cx >= word.x - 1 && cx <= word.x + word.width + 1 && cy >= word.y - 1 && cy <= word.y + word.height + 1);
+}
+
+async function listWordsViaPdfJs(file: File, pageNumber: number): Promise<EditableWord[]> {
+  const pdfjs = await import('pdfjs-dist');
+  pdfjs.GlobalWorkerOptions.workerSrc = pdfWorkerUrl;
+  const { document, task } = await loadPdfForRendering(file);
+  try {
+    const page = await document.getPage(pageNumber);
+    const viewport = page.getViewport({ scale: 1 });
+    const content = await page.getTextContent();
+    const styles = (content.styles ?? {}) as Record<string, { fontFamily?: string }>;
+    const words: EditableWord[] = [];
+    for (const rawItem of content.items) {
+      if (!('str' in rawItem) || !rawItem.str || !rawItem.str.trim()) continue;
+      const item = rawItem;
+      const tx = pdfjs.Util.transform(viewport.transform, item.transform);
+      const fontHeight = Math.max(6, Math.hypot(tx[2], tx[3]) || Math.hypot(tx[0], tx[1]) || item.height || 12);
+      const totalWidth = Math.max(4, Math.abs(item.width) || item.str.length * fontHeight * 0.52);
+      const totalChars = Math.max(1, item.str.length);
+      const itemLeft = tx[4];
+      const itemBottomFromTop = tx[5] + fontHeight * 0.15;
+      const itemBottomFromBottom = viewport.height - itemBottomFromTop;
+      const styleMeta = inferPdfFontStyle(`${styles[item.fontName]?.fontFamily ?? ''} ${item.fontName ?? ''}`);
+
+      for (const match of item.str.matchAll(FALLBACK_WORD_REGEX)) {
+        const start = match.index;
+        const end = start + match[0].length;
+        const x = itemLeft + (start / totalChars) * totalWidth;
+        const width = Math.max(4, ((end - start) / totalChars) * totalWidth);
+        const y = itemBottomFromBottom;
+        const height = fontHeight * 1.06;
+        if (![x, y, width, height].every(Number.isFinite)) continue;
+        words.push({
+          pageIndex: pageNumber - 1,
+          objectIndex: -1,
+          objectText: item.str,
+          start,
+          end,
+          text: match[0],
+          x,
+          y,
+          width,
+          height,
+          fontSize: fontHeight,
+          fontFamily: styleMeta.fontFamily,
+          bold: styleMeta.bold,
+          italic: styleMeta.italic,
+          embeddedFont: true,
+        });
+      }
+    }
+    return words;
+  } finally {
+    await task.destroy();
+  }
+}
+
 export async function inspectEditableWords(file: File, pageNumber: number): Promise<EditableWord[]> {
   const pdf = await loadPdf(file);
   validatePageNumbers([pageNumber], pdf.getPageCount());
   const page = pdf.getPage(pageNumber - 1);
   const crop = page.getCropBox();
-  if (page.getRotation().angle % 360 !== 0 || crop.x !== 0 || crop.y !== 0) {
-    throw new Error('Click-to-edit currently supports pages without rotation or offset cropping.');
+  const rotation = ((page.getRotation().angle % 360) + 360) % 360;
+
+  let pdfiumWords: EditableWord[] = [];
+  if (rotation === 0) {
+    try {
+      const { listEditableWords } = await import('./existingTextProof');
+      const raw = await listEditableWords(new Uint8Array(await file.arrayBuffer()), pageNumber - 1, await pdfiumBinary());
+      pdfiumWords = raw.map((word) => normalizeCropWord(word, crop));
+    } catch {
+      pdfiumWords = [];
+    }
   }
-  const { listEditableWords } = await import('./existingTextProof');
-  return listEditableWords(new Uint8Array(await file.arrayBuffer()), pageNumber - 1, await pdfiumBinary());
+
+  let fallbackWords: EditableWord[] = [];
+  try {
+    fallbackWords = await listWordsViaPdfJs(file, pageNumber);
+  } catch {
+    fallbackWords = [];
+  }
+
+  if (!pdfiumWords.length) return fallbackWords;
+  const combined = [...pdfiumWords];
+  for (const word of fallbackWords) {
+    if (!overlapsExistingWord(word, pdfiumWords)) {
+      combined.push(word);
+    }
+  }
+  return combined;
 }
 
 async function loadPdfForRendering(file: File) {
@@ -443,6 +534,70 @@ async function applyNewFormFields(source: PDFDocument, newFields: NewFormFieldSp
       if (next.readOnly) tf.enableReadOnly();
     }
   }
+}
+
+function hasOnlySourceChars(originalText: string, replacementText: string): boolean {
+  const allowed = new Set(Array.from(originalText));
+  return Array.from(replacementText).every((ch) => allowed.has(ch));
+}
+
+function selectStandardFont(family?: 'helvetica' | 'times' | 'courier', bold?: boolean, italic?: boolean): StandardFonts {
+  if (family === 'times') {
+    if (bold && italic) return StandardFonts.TimesRomanBoldItalic;
+    if (bold) return StandardFonts.TimesRomanBold;
+    if (italic) return StandardFonts.TimesRomanItalic;
+    return StandardFonts.TimesRoman;
+  }
+  if (family === 'courier') {
+    if (bold && italic) return StandardFonts.CourierBoldOblique;
+    if (bold) return StandardFonts.CourierBold;
+    if (italic) return StandardFonts.CourierOblique;
+    return StandardFonts.Courier;
+  }
+  if (bold && italic) return StandardFonts.HelveticaBoldOblique;
+  if (bold) return StandardFonts.HelveticaBold;
+  if (italic) return StandardFonts.HelveticaOblique;
+  return StandardFonts.Helvetica;
+}
+
+async function applyVisualWordEdits(pdfBytes: Uint8Array, visualEdits: { pageIndex: number; word: VisualWordEdit }[]): Promise<Uint8Array> {
+  const doc = await PDFDocument.load(pdfBytes);
+  const fontCache = new Map<StandardFonts, PDFFont>();
+  const getStandardFont = async (key: StandardFonts) => {
+    let font = fontCache.get(key);
+    if (!font) {
+      font = await doc.embedFont(key);
+      fontCache.set(key, font);
+    }
+    return font;
+  };
+  for (const { pageIndex, word } of visualEdits) {
+    const page = doc.getPage(pageIndex);
+    const crop = page.getCropBox();
+    const padX = 1.2;
+    const padY = 1.5;
+    const rx = Math.max(crop.x, crop.x + word.x - padX);
+    const ry = Math.max(crop.y, crop.y + word.y - padY);
+    const rw = Math.min(crop.x + crop.width - rx, word.width + padX * 2);
+    const rh = Math.min(crop.y + crop.height - ry, word.height + padY * 2);
+    if (rw > 0 && rh > 0) {
+      page.drawRectangle({ x: rx, y: ry, width: rw, height: rh, borderWidth: 0, color: rgb(1, 1, 1) });
+    }
+    const replacement = word.replacement.trim();
+    if (replacement) {
+      const font = await getStandardFont(selectStandardFont(word.fontFamily, word.bold, word.italic));
+      requireFontCharacters(font, replacement);
+      const size = Math.max(7, Math.min(96, word.fontSize ?? word.height));
+      page.drawText(replacement, {
+        x: crop.x + word.x,
+        y: crop.y + word.y + size * 0.14,
+        size,
+        font,
+        color: rgb(0.1, 0.1, 0.12),
+      });
+    }
+  }
+  return doc.save();
 }
 
 export async function runTool(tool: ToolId, files: File[], options: ToolOptions = {}): Promise<ToolResult> {
@@ -710,9 +865,38 @@ export async function runTool(tool: ToolId, files: File[], options: ToolOptions 
       if (objectEdits?.length) {
         if (marks.length || newFields.length) throw new Error('Save added marks and existing text changes as separate edits.');
         for (const edit of objectEdits) validatePageNumbers([edit.pageIndex + 1], pageCount);
-        const { replaceTextObjectsAtIndices } = await import('./existingTextProof');
-        const changed = await replaceTextObjectsAtIndices(new Uint8Array(await file.arrayBuffer()), objectEdits, await pdfiumBinary());
-        return pdfResult(changed, `${name}-text-edited.pdf`);
+
+        const nativeEdits: TextObjectEdit[] = [];
+        const visualEdits: { pageIndex: number; word: VisualWordEdit }[] = [];
+
+        for (const edit of objectEdits) {
+          const targetPage = source.getPage(edit.pageIndex);
+          const crop = targetPage.getCropBox();
+          const rotatedOrCropped = ((targetPage.getRotation().angle % 360) + 360) % 360 !== 0 || crop.x !== 0 || crop.y !== 0;
+          const canUseNative = edit.objectIndex >= 0
+            && !edit.useVisualReplacement
+            && !rotatedOrCropped
+            && edit.replacementText.trim().length > 0
+            && (!edit.wordEdits?.length || !edit.embeddedFont || hasOnlySourceChars(edit.originalText, edit.replacementText));
+
+          if (canUseNative) {
+            nativeEdits.push(edit);
+          } else if (edit.wordEdits?.length) {
+            for (const w of edit.wordEdits) visualEdits.push({ pageIndex: edit.pageIndex, word: w });
+          } else {
+            nativeEdits.push(edit);
+          }
+        }
+
+        let outputBytes = new Uint8Array(await file.arrayBuffer());
+        if (nativeEdits.length) {
+          const { replaceTextObjectsAtIndices } = await import('./existingTextProof');
+          outputBytes = new Uint8Array(await replaceTextObjectsAtIndices(outputBytes, nativeEdits, await pdfiumBinary()));
+        }
+        if (visualEdits.length) {
+          outputBytes = new Uint8Array(await applyVisualWordEdits(outputBytes, visualEdits));
+        }
+        return pdfResult(outputBytes, `${name}-text-edited.pdf`);
       }
       if (!marks.length && !newFields.length) throw new Error('Add at least one mark before saving.');
       if (tool === 'sign' && marks.some((mark) => mark.kind !== 'signature')) throw new Error('Add a drawn signature to sign this PDF.');
