@@ -375,8 +375,9 @@ button{touch-action:manipulation}
 
 .camera-button{margin-top:12px;width:100%;justify-content:center}
 .image-page-shortcuts{display:flex;flex-wrap:wrap;gap:8px;margin-top:9px}
-.image-page-shortcuts button{padding:6px 10px;border:1px solid #c5b4be;border-radius:4px;background:#fcf5e9;color:#684258;font-size:13px;font-weight:700}
-.image-page-shortcuts button:hover{background:#e6d9e2}
+.image-page-shortcuts button{min-height:36px;padding:6px 10px;border:1px solid #bdaab4;border-radius:6px;background:#fcf5e9;color:#684258;font:700 13px 'Source Sans 3',sans-serif;cursor:pointer}
+.image-page-shortcuts button:hover{background:#efe3e7}
+.image-page-shortcuts button:focus-visible{outline:3px solid #984e34;outline-offset:2px}
 .form-fields,.form-builder,.replace-fields{display:grid;gap:10px}
 .form-fields label,.form-builder label,.replace-fields label{display:grid;gap:6px;margin:0;font-size:13px}
 .form-builder{border-top:1px solid #d8cad0;margin-top:20px;padding-top:17px}
