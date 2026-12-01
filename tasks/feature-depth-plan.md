@@ -40,3 +40,7 @@ Page numbering now exposes start value, prefix, suffix, three fonts, size, color
 ## UI correction and step 2
 
 The first pass added controls faster than the narrow settings column could display them. Shared select styling was missing and adjacent labels had no vertical separation. Settings are now grouped into labeled sections with full-width controls and consistent spacing. Every later feature change must include a layout check at desktop and mobile widths before it is considered finished. PDF-to-image now adds output width and JPEG quality controls, validated by the canvas dimensions and encoding quality used for export. A visual browser check remains necessary because the headless Chromium capture did not complete in this environment.
+
+## Image-to-PDF output review
+
+JPG-to-PDF and Scan-to-PDF now offer original, A4, or US Letter pages; automatic, portrait, or landscape orientation; margins; and contain or fill placement. Fill placement uses a PDF clipping path to keep images within the selected margins. Output tests reopen the PDF, inspect page dimensions, and check the clipping operator. This improves user control but does not complete the remaining tool rows.

@@ -122,4 +122,22 @@ describe('PDF page processing', () => {
     expect(output.getPageCount()).toBe(2);
     expect(output.getPages().map((page) => page.getWidth())).toEqual([4, 1]);
   });
+
+  it('lays images onto chosen paper size and orientation', async () => {
+    const jpgBytes = await readFile(new URL('../../fixtures/sample-photo.jpg', import.meta.url));
+    const photo = Object.assign(new Blob([jpgBytes], { type: 'image/jpeg' }), { name: 'sample-photo.jpg' }) as File;
+    const result = await runTool('image-to-pdf', [photo], { imagePageSize: 'a4', imageOrientation: 'landscape', imageFit: 'contain', imageMargin: 36 });
+    const reopened = await PDFDocument.load(await result.blob.arrayBuffer());
+    expect(reopened.getPageCount()).toBe(1);
+    expect(reopened.getPage(0).getSize()).toEqual({ width: 841.89, height: 595.28 });
+    const covered = await runTool('image-to-pdf', [photo], { imagePageSize: 'a4', imageOrientation: 'landscape', imageFit: 'cover', imageMargin: 36 });
+    const { getDocument, OPS } = await import('pdfjs-dist/legacy/build/pdf.mjs');
+    const task = getDocument({ data: new Uint8Array(await covered.blob.arrayBuffer()) });
+    try {
+      const operators = await (await (await task.promise).getPage(1)).getOperatorList();
+      expect(operators.fnArray).toContain(OPS.clip);
+    } finally { await task.destroy(); }
+    await expect(runTool('image-to-pdf', [photo], { imagePageSize: 'letter', imageMargin: 144 })).resolves.toBeDefined();
+    await expect(runTool('image-to-pdf', [photo], { imagePageSize: 'original', imageMargin: -1 })).rejects.toThrow(/margin/);
+  });
 });

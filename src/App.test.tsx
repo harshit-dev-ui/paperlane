@@ -260,9 +260,22 @@ describe('PDF workspace controls', () => {
     await user.upload(screen.getByLabelText('Choose JPG or PNG images'), image);
     await screen.findByText('page.png');
     await user.click(screen.getByRole('button', { name: 'Process JPG to PDF' }));
-    expect(pdfMocks.runTool).toHaveBeenCalledWith('image-to-pdf', [image], {});
+    expect(pdfMocks.runTool).toHaveBeenCalledWith('image-to-pdf', [image], { imagePageSize: 'original', imageOrientation: 'auto', imageFit: 'contain', imageMargin: 0 });
     fireEvent.drop(screen.getByText('or drop images here').parentElement!, { dataTransfer: { files: [mockPdf('wrong.pdf')] } });
     expect(screen.getByRole('alert').textContent).toMatch(/JPG or PNG/);
+  });
+
+  it('passes page size, orientation, margin, and fit choices to image conversion', async () => {
+    const user = openTool('image-to-pdf');
+    const image = new File(['image'], 'page.png', { type: 'image/png' });
+    await user.upload(screen.getByLabelText('Choose JPG or PNG images'), image);
+    await user.selectOptions(screen.getByRole('combobox', { name: 'Page size' }), 'a4');
+    await user.selectOptions(screen.getByRole('combobox', { name: 'Orientation' }), 'landscape');
+    await user.selectOptions(screen.getByRole('combobox', { name: 'Fit' }), 'cover');
+    await user.clear(screen.getByRole('spinbutton', { name: 'Margin (points)' }));
+    await user.type(screen.getByRole('spinbutton', { name: 'Margin (points)' }), '36');
+    await user.click(screen.getByRole('button', { name: 'Process JPG to PDF' }));
+    expect(pdfMocks.runTool).toHaveBeenCalledWith('image-to-pdf', [image], { imagePageSize: 'a4', imageOrientation: 'landscape', imageFit: 'cover', imageMargin: 36 });
   });
 
   it('shows uploaded image previews and honors their order in JPG to PDF', async () => {
@@ -275,7 +288,7 @@ describe('PDF workspace controls', () => {
     expect(screen.getByRole('img', { name: 'Preview of second.png' })).toBeTruthy();
     await user.click(screen.getByRole('button', { name: 'Move second.png up' }));
     await user.click(screen.getByRole('button', { name: 'Process JPG to PDF' }));
-    expect(pdfMocks.runTool).toHaveBeenCalledWith('image-to-pdf', [second, first], {});
+    expect(pdfMocks.runTool).toHaveBeenCalledWith('image-to-pdf', [second, first], { imagePageSize: 'original', imageOrientation: 'auto', imageFit: 'contain', imageMargin: 0 });
   });
 
   it('shows PDF inspection and processing errors without a blank screen', async () => {
@@ -369,7 +382,7 @@ describe('PDF workspace controls', () => {
     expect(screen.getByRole('button', { name: 'Capture with camera' })).toBeTruthy();
     await user.click(screen.getByRole('button', { name: 'Process Scan to PDF' }));
     await screen.findByRole('link', { name: 'Download' });
-    expect(pdfMocks.runTool).toHaveBeenCalledWith('scan-to-pdf', [image], {});
+    expect(pdfMocks.runTool).toHaveBeenCalledWith('scan-to-pdf', [image], { imagePageSize: 'original', imageOrientation: 'auto', imageFit: 'contain', imageMargin: 0 });
   });
 
   it('creates a new fillable field when a PDF has none', async () => {

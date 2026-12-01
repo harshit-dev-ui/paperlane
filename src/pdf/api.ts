@@ -1,5 +1,5 @@
 import JSZip from 'jszip';
-import { degrees, PDFDocument, PDFTextField, rgb, StandardFonts, type PDFFont } from 'pdf-lib';
+import { clip, degrees, endPath, PDFDocument, PDFTextField, popGraphicsState, pushGraphicsState, rectangle, rgb, StandardFonts, type PDFFont } from 'pdf-lib';
 import pdfWorkerUrl from 'pdfjs-dist/build/pdf.worker.min.mjs?url';
 import pdfiumWasmUrl from '@embedpdf/pdfium/pdfium.wasm?url';
 import type { EditableWord, TextObjectEdit } from './existingTextProof';
@@ -36,6 +36,10 @@ export interface ToolOptions {
   imageFormat?: 'jpg' | 'png';
   imageWidth?: number;
   imageQuality?: number;
+  imagePageSize?: 'original' | 'a4' | 'letter';
+  imageOrientation?: 'auto' | 'portrait' | 'landscape';
+  imageFit?: 'contain' | 'cover';
+  imageMargin?: number;
   pageNumberPosition?: 'top-left' | 'top-center' | 'top-right' | 'bottom-left' | 'bottom-center' | 'bottom-right';
   pageNumberStart?: number;
   pageNumberFont?: 'helvetica' | 'times' | 'courier';
@@ -252,6 +256,14 @@ export async function runTool(tool: ToolId, files: File[], options: ToolOptions 
 
   if (tool === 'image-to-pdf' || tool === 'scan-to-pdf') {
     requireFiles(files, 1);
+    const pageSize = options.imagePageSize ?? 'original';
+    if (!['original', 'a4', 'letter'].includes(pageSize)) throw new Error('Choose a supported PDF page size.');
+    const orientation = options.imageOrientation ?? 'auto';
+    if (!['auto', 'portrait', 'landscape'].includes(orientation)) throw new Error('Choose a supported page orientation.');
+    const fit = options.imageFit ?? 'contain';
+    if (!['contain', 'cover'].includes(fit)) throw new Error('Choose a supported image fit.');
+    const margin = options.imageMargin ?? 0;
+    if (!Number.isFinite(margin) || margin < 0 || margin > 144) throw new Error('Image margin must be between 0 and 144 points.');
     const output = await PDFDocument.create();
     for (const file of files) {
       const bytes = await file.arrayBuffer();
@@ -259,8 +271,17 @@ export async function runTool(tool: ToolId, files: File[], options: ToolOptions 
       const isPng = /\.png$/i.test(file.name) || /image\/png/i.test(file.type);
       if (!isJpg && !isPng) throw new Error(`${file.name} must be a JPG or PNG image.`);
       const image = isJpg ? await output.embedJpg(bytes) : await output.embedPng(bytes);
-      const page = output.addPage([image.width, image.height]);
-      page.drawImage(image, { x: 0, y: 0, width: image.width, height: image.height });
+      let [width, height] = pageSize === 'a4' ? [595.28, 841.89] : pageSize === 'letter' ? [612, 792] : [image.width + margin * 2, image.height + margin * 2];
+      const desired = orientation === 'auto' ? (image.width > image.height ? 'landscape' : 'portrait') : orientation;
+      if ((desired === 'landscape') !== (width > height)) [width, height] = [height, width];
+      if (margin * 2 >= Math.min(width, height)) throw new Error('Image margin leaves no space on the PDF page.');
+      const availableWidth = width - margin * 2, availableHeight = height - margin * 2;
+      const scale = fit === 'cover' ? Math.max(availableWidth / image.width, availableHeight / image.height) : Math.min(availableWidth / image.width, availableHeight / image.height);
+      const drawWidth = image.width * scale, drawHeight = image.height * scale;
+      const page = output.addPage([width, height]);
+      if (fit === 'cover') page.pushOperators(pushGraphicsState(), rectangle(margin, margin, availableWidth, availableHeight), clip(), endPath());
+      page.drawImage(image, { x: (width - drawWidth) / 2, y: (height - drawHeight) / 2, width: drawWidth, height: drawHeight });
+      if (fit === 'cover') page.pushOperators(popGraphicsState());
     }
     return pdfResult(await output.save(), tool === 'scan-to-pdf' ? 'scanned.pdf' : 'images.pdf');
   }
