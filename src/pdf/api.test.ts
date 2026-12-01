@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import JSZip from 'jszip';
-import { PDFDocument } from 'pdf-lib';
+import { PDFDocument, StandardFonts } from 'pdf-lib';
 import { readFile } from 'node:fs/promises';
 import { inspectPdf, parsePageRanges, runTool } from './api';
 
@@ -17,6 +17,31 @@ async function widthsOf(blob: Blob): Promise<number[]> {
 }
 
 describe('PDF page processing', () => {
+  it('losslessly repacks an uncompressed PDF and keeps its pages and extractable text', async () => {
+    const source = await PDFDocument.create();
+    const font = await source.embedFont(StandardFonts.Helvetica);
+    for (let index = 0; index < 25; index++) {
+      source.addPage().drawText(`Searchable page ${index + 1}`, { font });
+    }
+    const bytes = await source.save({ useObjectStreams: false });
+    const file = Object.assign(new Blob([Uint8Array.from(bytes)], { type: 'application/pdf' }), { name: 'large.pdf' }) as File;
+    const result = await runTool('compress', [file]);
+    expect(result.blob.size).toBeLessThan(file.size);
+    expect(result.filename).toBe('large-compressed.pdf');
+    const reopened = await PDFDocument.load(await result.blob.arrayBuffer());
+    expect(reopened.getPageCount()).toBe(25);
+    const { getDocument } = await import('pdfjs-dist/legacy/build/pdf.mjs');
+    const document = await getDocument({ data: new Uint8Array(await result.blob.arrayBuffer()), useSystemFonts: true }).promise;
+    try {
+      const text = await (await document.getPage(25)).getTextContent();
+      expect(text.items.some((item) => 'str' in item && item.str === 'Searchable page 25')).toBe(true);
+    } finally { await document.destroy(); }
+  });
+
+  it('does not offer a larger PDF as a compressed result', async () => {
+    await expect(runTool('compress', [await makePdf('small.pdf', [100])])).rejects.toThrow(/cannot be made smaller/);
+  });
+
   it('counts pages and merges files in selected file order', async () => {
     const a = await makePdf('a.pdf', [101, 102]);
     const b = await makePdf('b.pdf', [201]);

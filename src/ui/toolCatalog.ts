@@ -30,7 +30,7 @@ export const catalog: CatalogTool[] = [
   { id: 'extract', title: 'Extract pages', description: 'Make a new PDF from selected pages.', category: 'Organize PDF', phase: 1 },
   { id: 'organize', title: 'Organize PDF', description: 'Rearrange pages with a visual page board.', category: 'Organize PDF', phase: 1 },
   { id: 'scan-to-pdf', title: 'Scan to PDF', description: 'Capture pages with a camera or add local images.', category: 'Organize PDF', phase: 2 },
-  { id: 'compress', title: 'Compress PDF', description: 'Reduce file size with clear quality controls.', category: 'Optimize PDF', phase: 3 },
+  { id: 'compress', title: 'Compress PDF', description: 'Try lossless compression while keeping pages, images, and searchable text.', category: 'Optimize PDF', phase: 3 },
   { id: 'repair', title: 'Repair PDF', description: 'Recover content from damaged files where possible.', category: 'Optimize PDF', phase: 3 },
   { id: 'ocr', title: 'OCR PDF', description: 'Make scanned pages searchable.', category: 'Optimize PDF', phase: 3 },
   { id: 'image-to-pdf', title: 'JPG to PDF', description: 'Convert JPG or PNG images into a PDF.', category: 'Convert to PDF', phase: 1 },

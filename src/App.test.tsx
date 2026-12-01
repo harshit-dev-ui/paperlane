@@ -15,7 +15,7 @@ const pdfMocks = vi.hoisted(() => ({
 
 vi.mock('./pdf/api', () => ({
   ...pdfMocks,
-  supportedTools: ['merge', 'split', 'extract', 'organize', 'remove', 'rotate', 'image-to-pdf', 'pdf-to-image', 'page-numbers', 'watermark', 'crop', 'forms', 'scan-to-pdf', 'edit', 'sign'],
+  supportedTools: ['merge', 'split', 'extract', 'organize', 'remove', 'rotate', 'image-to-pdf', 'pdf-to-image', 'page-numbers', 'watermark', 'crop', 'forms', 'scan-to-pdf', 'edit', 'sign', 'compress'],
 }));
 
 beforeEach(() => {
@@ -74,7 +74,7 @@ describe('PDF workspace controls', () => {
     await screen.findByRole('heading', { name: 'Choose a tool' });
 
     for (const tool of catalog) {
-      const ready = ['merge', 'split', 'extract', 'organize', 'remove', 'rotate', 'image-to-pdf', 'pdf-to-image', 'page-numbers', 'watermark', 'crop', 'forms', 'scan-to-pdf', 'edit', 'sign'].includes(tool.id);
+      const ready = ['merge', 'split', 'extract', 'organize', 'remove', 'rotate', 'image-to-pdf', 'pdf-to-image', 'page-numbers', 'watermark', 'crop', 'forms', 'scan-to-pdf', 'edit', 'sign', 'compress'].includes(tool.id);
       if (!ready) await user.click(screen.getByRole('button', { name: 'Explore upcoming tools' }));
       await user.click(screen.getByRole('button', { name: `${tool.title}, ${ready ? 'ready to use' : 'planned'}` }));
       await screen.findByRole('heading', { name: tool.title, level: 1 });
@@ -101,9 +101,18 @@ describe('PDF workspace controls', () => {
     await user.click(screen.getByRole('button', { name: 'Clear filters' }));
     expect(screen.getByRole('button', { name: 'Merge PDF, ready to use' })).toBeTruthy();
     await user.click(screen.getByRole('button', { name: 'Explore upcoming tools' }));
-    expect(screen.getByRole('button', { name: 'Compress PDF, planned' })).toBeTruthy();
+    expect(screen.getByRole('button', { name: 'Compress PDF, ready to use' })).toBeTruthy();
     await user.click(screen.getByRole('button', { name: 'Show ready tools only' }));
-    expect(screen.queryByRole('button', { name: 'Compress PDF, planned' })).toBeNull();
+    expect(screen.getByRole('button', { name: 'Compress PDF, ready to use' })).toBeTruthy();
+  });
+
+  it('shows measured savings for a compressed PDF download', async () => {
+    const user = openTool('compress');
+    const file = new File(['%PDF-1.4 '.padEnd(100, 'x')], 'large.pdf', { type: 'application/pdf' });
+    await user.upload(screen.getByLabelText('Choose PDF files'), file);
+    await user.click(await screen.findByRole('button', { name: 'Process Compress PDF' }));
+    expect(pdfMocks.runTool).toHaveBeenCalledWith('compress', [file], {});
+    expect(screen.getByText(/94 B smaller/)).toBeTruthy();
   });
 
   it('lets the header brand and navigation return from a tool', async () => {

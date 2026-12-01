@@ -19,7 +19,8 @@ export type ToolId =
   | 'forms'
   | 'scan-to-pdf'
   | 'edit'
-  | 'sign';
+  | 'sign'
+  | 'compress';
 
 export type EditorMark =
   | { kind: 'text'; page: number; x: number; y: number; text: string; size?: number }
@@ -54,6 +55,7 @@ export const supportedTools: readonly ToolId[] = [
   'merge', 'split', 'extract', 'organize', 'remove', 'rotate', 'image-to-pdf', 'pdf-to-image',
   'page-numbers', 'watermark', 'crop', 'forms', 'scan-to-pdf',
   'edit', 'sign',
+  'compress',
 ];
 
 const PDF_MIME = 'application/pdf';
@@ -276,6 +278,14 @@ export async function runTool(tool: ToolId, files: File[], options: ToolOptions 
   const name = stem(file.name);
 
   switch (tool) {
+    case 'compress': {
+      // Repack indirect objects without rasterizing pages or changing image quality.
+      const bytes = await source.save({ useObjectStreams: true, updateFieldAppearances: false });
+      if (bytes.length >= file.size) {
+        throw new Error('This PDF cannot be made smaller with lossless compression. Your original file is unchanged.');
+      }
+      return pdfResult(bytes, `${name}-compressed.pdf`);
+    }
     case 'split': {
       const groups = options.pageRanges?.trim()
         ? parsePageRanges(options.pageRanges, pageCount)
