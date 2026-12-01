@@ -44,18 +44,47 @@ function openTool(id: string) {
 async function uploadPdf(user: ReturnType<typeof userEvent.setup>, name = 'sample.pdf') {
   const file = mockPdf(name);
   await user.upload(screen.getByLabelText('Choose PDF files'), file);
-  await screen.findByText(name);
+  await within(screen.getByRole('region', { name: 'Selected files' }).querySelector('.file-list')!).findByText(name);
   return file;
 }
 
 describe('PDF workspace controls', () => {
+  it('moves from focused upload to a page preview and settings workspace', async () => {
+    const user = openTool('watermark');
+    expect(screen.getByRole('heading', { name: 'Add your PDF files' })).toBeTruthy();
+    expect(screen.queryByRole('heading', { name: 'Choose your settings' })).toBeNull();
+    expect(screen.queryByRole('navigation', { name: 'Primary' })).toBeNull();
+    expect(screen.queryByRole('contentinfo')).toBeNull();
+    await uploadPdf(user);
+    expect(screen.getByRole('heading', { name: 'Choose your settings' })).toBeTruthy();
+    const preview = screen.getByLabelText('Document preview');
+    expect(within(preview).getByText('Page 1 of 3')).toBeTruthy();
+    await user.click(within(preview).getByRole('button', { name: 'Next' }));
+    expect(within(preview).getByText('Page 2 of 3')).toBeTruthy();
+    await user.click(screen.getByRole('button', { name: 'Clear all' }));
+    expect(screen.queryByLabelText('Document preview')).toBeNull();
+    expect(screen.queryByRole('heading', { name: 'Choose your settings' })).toBeNull();
+  });
+
+  it('shows an invalid file error in the upload view', async () => {
+    const user = openTool('watermark');
+    fireEvent.drop(screen.getByText('or choose files from your device').parentElement!, {
+      dataTransfer: { files: [new File(['not a PDF'], 'notes.txt', { type: 'text/plain' })] },
+    });
+    expect(screen.getByRole('alert').textContent).toMatch(/Choose PDF files/);
+    expect(screen.queryByRole('heading', { name: 'Choose your settings' })).toBeNull();
+    await user.upload(screen.getByLabelText('Choose PDF files'), mockPdf());
+    expect(screen.queryByRole('alert')).toBeNull();
+  });
+
+
   it('clears an uploaded PDF and its preview without crashing', async () => {
     const user = userEvent.setup();
     render(<App />);
     await user.click(screen.getByRole('button', { name: 'Start merging PDFs' }));
     await screen.findByRole('heading', { name: 'Merge PDF' });
     await user.upload(screen.getByLabelText('Choose PDF files'), mockPdf());
-    await screen.findByText('sample.pdf');
+    await within(screen.getByRole('region', { name: 'Selected files' }).querySelector('.file-list')!).findByText('sample.pdf');
     await waitFor(() => expect(screen.getByText('Page 1 of 3')).toBeTruthy());
 
     await user.click(screen.getByRole('button', { name: 'Clear all' }));
@@ -115,15 +144,11 @@ describe('PDF workspace controls', () => {
     expect(screen.getByText(/94 B smaller/)).toBeTruthy();
   });
 
-  it('lets the header brand and navigation return from a tool', async () => {
+  it('keeps tool pages focused and returns to the catalog', async () => {
     const user = openTool('rotate');
-    await user.click(screen.getByRole('button', { name: 'Paperlane home' }));
-    await screen.findByRole('heading', { name: 'Choose a tool' });
-    await user.click(screen.getByRole('button', { name: 'Rotate PDF, ready to use' }));
-    await user.click(screen.getByRole('link', { name: 'Explore tools' }));
-    await screen.findByRole('heading', { name: 'Choose a tool' });
-    await user.click(screen.getByRole('button', { name: 'Rotate PDF, ready to use' }));
-    await user.click(within(screen.getByRole('navigation', { name: 'Primary' })).getByRole('button', { name: 'All tools' }));
+    expect(screen.queryByRole('navigation', { name: 'Primary' })).toBeNull();
+    expect(screen.queryByRole('contentinfo')).toBeNull();
+    await user.click(within(screen.getByRole('main')).getByRole('button', { name: 'All tools' }));
     await screen.findByRole('heading', { name: 'Choose a tool' });
   });
 
@@ -136,8 +161,8 @@ describe('PDF workspace controls', () => {
     const a = mockPdf('a.pdf');
     const b = mockPdf('b.pdf');
     await user.upload(input, [a, b]);
-    await screen.findByText('a.pdf');
-    await screen.findByText('b.pdf');
+    await within(screen.getByRole('region', { name: 'Selected files' }).querySelector('.file-list')!).findByText('a.pdf');
+    await within(screen.getByRole('region', { name: 'Selected files' }).querySelector('.file-list')!).findByText('b.pdf');
     await user.click(screen.getByRole('button', { name: 'Add more files' }));
     expect(click).toHaveBeenCalledTimes(2);
     await user.click(screen.getByRole('button', { name: 'Move b.pdf up' }));
@@ -161,7 +186,7 @@ describe('PDF workspace controls', () => {
     await user.click(screen.getByRole('button', { name: 'Replace file' }));
     expect(click).toHaveBeenCalled();
     await user.upload(input, mockPdf('replacement.pdf'));
-    await screen.findByText('replacement.pdf');
+    await within(screen.getByRole('region', { name: 'Selected files' }).querySelector('.file-list')!).findByText('replacement.pdf');
     expect(screen.queryByText('sample.pdf')).toBeNull();
     await user.click(screen.getByRole('button', { name: 'Remove replacement.pdf' }));
     expect(screen.getByRole('heading', { name: 'Add your PDF files' })).toBeTruthy();
@@ -293,8 +318,8 @@ describe('PDF workspace controls', () => {
     const second = new File(['second'], 'second.png', { type: 'image/png' });
     await user.upload(screen.getByLabelText('Choose JPG or PNG images'), [first, second]);
     await screen.findByText('first.jpg');
-    expect(screen.getByRole('img', { name: 'Preview of first.jpg' })).toBeTruthy();
-    expect(screen.getByRole('img', { name: 'Preview of second.png' })).toBeTruthy();
+    expect(within(screen.getByLabelText('Document preview')).getByRole('img', { name: 'Preview of first.jpg' })).toBeTruthy();
+    expect(within(screen.getByLabelText('Document preview')).getByRole('img', { name: 'Preview of second.png' })).toBeTruthy();
     await user.click(screen.getByRole('button', { name: 'Move second.png up' }));
     await user.click(screen.getByRole('button', { name: 'Process JPG to PDF' }));
     expect(pdfMocks.runTool).toHaveBeenCalledWith('image-to-pdf', [second, first], { imagePageSize: 'original', imageOrientation: 'auto', imageFit: 'contain', imageMargin: 0 });
