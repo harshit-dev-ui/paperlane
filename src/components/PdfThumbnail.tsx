@@ -32,7 +32,7 @@ function queuedThumbnail(file: File, pageNumber: number, width: number): Promise
   return promise;
 }
 
-export function PdfThumbnail({ file, pageNumber, width = 122 }: { file: File; pageNumber: number; width?: number }) {
+export function PdfThumbnail({ file, pageNumber, width = 122, alt }: { file: File; pageNumber: number; width?: number; alt?: string }) {
   const [url, setUrl] = useState<string>();
   const [failed, setFailed] = useState(false);
   const [visible, setVisible] = useState(false);
@@ -63,6 +63,6 @@ export function PdfThumbnail({ file, pageNumber, width = 122 }: { file: File; pa
   }, [file, pageNumber, width, visible]);
 
   return <div className="thumbnail" ref={ref} style={{ width }}>
-    {url ? <img src={url} alt={`Page ${pageNumber} preview`} draggable={false} onDragStart={(event) => event.preventDefault()} /> : <span>{failed ? 'Preview unavailable' : 'Loading preview…'}</span>}
+    {url ? <img src={url} alt={alt ?? `Page ${pageNumber} preview`} draggable={false} onDragStart={(event) => event.preventDefault()} /> : <span>{failed ? 'Preview unavailable' : 'Loading preview…'}</span>}
   </div>;
 }

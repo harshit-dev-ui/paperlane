@@ -32,10 +32,83 @@ export type ToolId =
   | 'protect';
 
 export type EditorMark =
-  | { kind: 'text'; page: number; x: number; y: number; text: string; size?: number }
-  | { kind: 'rectangle'; page: number; x: number; y: number; width: number; height: number }
-  | { kind: 'image'; page: number; x: number; y: number; width: number; height: number; dataUrl: string }
-  | { kind: 'ink' | 'signature'; page: number; points: { x: number; y: number }[]; thickness?: number };
+  | {
+      kind: 'text';
+      page: number;
+      x: number;
+      y: number;
+      text: string;
+      size?: number;
+      font?: 'helvetica' | 'times' | 'courier';
+      color?: string;
+      opacity?: number;
+      rotation?: number;
+    }
+  | {
+      kind: 'rectangle' | 'ellipse';
+      page: number;
+      x: number;
+      y: number;
+      width: number;
+      height: number;
+      color?: string;
+      fillColor?: string;
+      borderWidth?: number;
+      opacity?: number;
+      rotation?: number;
+    }
+  | {
+      kind: 'highlight';
+      page: number;
+      x: number;
+      y: number;
+      width: number;
+      height: number;
+      color?: string;
+      opacity?: number;
+      rotation?: number;
+    }
+  | {
+      kind: 'image';
+      page: number;
+      x: number;
+      y: number;
+      width: number;
+      height: number;
+      dataUrl: string;
+      opacity?: number;
+      rotation?: number;
+    }
+  | {
+      kind: 'ink' | 'signature';
+      page: number;
+      points: { x: number; y: number }[];
+      thickness?: number;
+      color?: string;
+      opacity?: number;
+    };
+
+export interface NewFormFieldSpec {
+  name: string;
+  page: number;
+  x: number;
+  y: number;
+  width: number;
+  height: number;
+  fieldType?: 'text' | 'checkbox' | 'dropdown';
+  defaultValue?: string;
+  checked?: boolean;
+  options?: string[];
+  fontSize?: number;
+  multiline?: boolean;
+  required?: boolean;
+  readOnly?: boolean;
+  rotation?: 0 | 90 | 180 | 270;
+  textColor?: string;
+  backgroundColor?: string;
+  borderColor?: string;
+  borderWidth?: number;
+}
 
 export interface ToolOptions {
   pageRanges?: string;
@@ -71,7 +144,7 @@ export interface ToolOptions {
   cropMargins?: { left: number; right: number; top: number; bottom: number };
   cropPages?: string;
   formValues?: Record<string, string>;
-  newFormFields?: { name: string; page: number; x: number; y: number; width: number; height: number }[];
+  newFormFields?: NewFormFieldSpec[];
   annotations?: EditorMark[];
   textObjectEdits?: TextObjectEdit[];
   protectPassword?: string;
@@ -183,11 +256,40 @@ export async function inspectPdf(file: File): Promise<{ pageCount: number; pageS
   }) };
 }
 
+export type FormFieldWidget = { name: string; page: number; x: number; y: number; width: number; height: number };
+
 export async function inspectFormFields(file: File): Promise<{ name: string; value: string; type: 'text' }[]> {
   const pdf = await loadPdf(file);
   return pdf.getForm().getFields()
     .filter((field): field is PDFTextField => field instanceof PDFTextField)
     .map((field) => ({ name: field.getName(), value: field.getText() ?? '', type: 'text' }));
+}
+
+export async function inspectFormFieldWidgets(file: File): Promise<FormFieldWidget[]> {
+  const pdf = await loadPdf(file);
+  const pages = pdf.getPages();
+  const widgets: FormFieldWidget[] = [];
+  for (const field of pdf.getForm().getFields()) {
+    if (!(field instanceof PDFTextField)) continue;
+    for (const widget of field.acroField.getWidgets()) {
+      const rect = widget.getRectangle();
+      const pageRef = widget.P();
+      const pageIndex = pageRef ? pages.findIndex((p) => p.ref === pageRef) : 0;
+      const targetPage = pageIndex >= 0 ? pageIndex : 0;
+      const box = pages[targetPage]?.getCropBox();
+      if (box && rect.width > 0 && rect.height > 0) {
+        widgets.push({
+          name: field.getName(),
+          page: targetPage + 1,
+          x: rect.x - box.x,
+          y: rect.y - box.y,
+          width: rect.width,
+          height: rect.height,
+        });
+      }
+    }
+  }
+  return widgets;
 }
 
 let pdfiumBinaryPromise: Promise<Uint8Array> | null = null;
@@ -254,6 +356,92 @@ export async function renderPdfPage(file: File, pageNumber: number, maxWidth = 2
     return await renderLoadedPage(pdf, pageNumber, maxWidth, 'image/png');
   } finally {
     await task.destroy();
+  }
+}
+
+function hexToRgb(hex: string, fallback = '#2b2630') {
+  const value = /^#[0-9a-fA-F]{6}$/.test(hex) ? hex : fallback;
+  return rgb(parseInt(value.slice(1, 3), 16) / 255, parseInt(value.slice(3, 5), 16) / 255, parseInt(value.slice(5, 7), 16) / 255);
+}
+
+function rotatedBottomLeft(x: number, y: number, width: number, height: number, clockwiseDeg: number) {
+  if (!clockwiseDeg) return { x, y };
+  const cx = x + width / 2;
+  const cy = y + height / 2;
+  const theta = (-clockwiseDeg * Math.PI) / 180;
+  const cos = Math.cos(theta);
+  const sin = Math.sin(theta);
+  return {
+    x: cx - ((width / 2) * cos - (height / 2) * sin),
+    y: cy - ((width / 2) * sin + (height / 2) * cos),
+  };
+}
+
+async function applyNewFormFields(source: PDFDocument, newFields: NewFormFieldSpec[], pageCount: number, defaultFont: PDFFont): Promise<void> {
+  const form = source.getForm();
+  for (const next of newFields) {
+    validatePageNumbers([next.page], pageCount);
+    const trimmedName = next.name.trim();
+    if (!trimmedName || next.width <= 0 || next.height <= 0) throw new Error('Give each new field a name and positive size.');
+    const page = source.getPage(next.page - 1);
+    const box = page.getCropBox();
+    if (![next.x, next.y, next.width, next.height].every(Number.isFinite)) throw new Error('Form field coordinates must be finite numbers.');
+    if (next.x < 0 || next.y < 0 || next.x + next.width > box.width || next.y + next.height > box.height) {
+      throw new Error('The new form field falls outside the visible page.');
+    }
+
+    const screenRot = ((next.rotation ?? 0) % 360 + 360) % 360;
+    const pdfAngle = (360 - screenRot) % 360;
+    const cx = next.x + next.width / 2;
+    const cy = next.y + next.height / 2;
+    let widgetX = next.x;
+    let widgetY = next.y;
+    if (pdfAngle === 90) { widgetX = cx + next.height / 2; widgetY = cy - next.width / 2; }
+    else if (pdfAngle === 180) { widgetX = cx + next.width / 2; widgetY = cy + next.height / 2; }
+    else if (pdfAngle === 270) { widgetX = cx - next.height / 2; widgetY = cy + next.width / 2; }
+
+    const appearance = {
+      x: box.x + widgetX,
+      y: box.y + widgetY,
+      width: next.width,
+      height: next.height,
+      textColor: next.textColor ? hexToRgb(next.textColor) : rgb(0.17, 0.15, 0.19),
+      backgroundColor: next.backgroundColor ? hexToRgb(next.backgroundColor, '#ffffff') : rgb(1, 1, 1),
+      borderColor: next.borderColor ? hexToRgb(next.borderColor, '#302734') : rgb(0.19, 0.15, 0.2),
+      borderWidth: next.borderWidth ?? 1,
+      rotate: degrees(pdfAngle),
+    };
+
+    const type = next.fieldType ?? 'text';
+    if (type === 'checkbox') {
+      const cb = form.createCheckBox(trimmedName);
+      cb.addToPage(page, appearance);
+      if (next.checked) cb.check();
+      if (next.required) cb.enableRequired();
+      if (next.readOnly) cb.enableReadOnly();
+    } else if (type === 'dropdown') {
+      const dd = form.createDropdown(trimmedName);
+      const opts = (next.options ?? []).map((o) => o.trim()).filter(Boolean);
+      const safeOpts = opts.length ? opts : ['Option 1', 'Option 2'];
+      safeOpts.forEach((o) => requireFontCharacters(defaultFont, o));
+      dd.addOptions(safeOpts);
+      dd.addToPage(page, { ...appearance, font: defaultFont });
+      if (next.defaultValue && safeOpts.includes(next.defaultValue)) dd.select(next.defaultValue);
+      if (next.fontSize && Number.isFinite(next.fontSize)) dd.setFontSize(Math.max(6, Math.min(48, next.fontSize)));
+      if (next.required) dd.enableRequired();
+      if (next.readOnly) dd.enableReadOnly();
+    } else {
+      const tf = form.createTextField(trimmedName);
+      tf.addToPage(page, { ...appearance, font: defaultFont });
+      if (next.multiline) tf.enableMultiline();
+      if (next.fontSize && Number.isFinite(next.fontSize)) tf.setFontSize(Math.max(6, Math.min(48, next.fontSize)));
+      if (next.defaultValue) {
+        requireFontCharacters(defaultFont, next.defaultValue);
+        tf.setText(next.defaultValue);
+      }
+      if (next.required) tf.enableRequired();
+      if (next.readOnly) tf.enableReadOnly();
+    }
   }
 }
 
@@ -498,21 +686,14 @@ export async function runTool(tool: ToolId, files: File[], options: ToolOptions 
     case 'forms': {
       const values = options.formValues ?? {};
       const form = source.getForm();
-      for (const next of options.newFormFields ?? []) {
-        validatePageNumbers([next.page], pageCount);
-        if (!next.name.trim() || next.width <= 0 || next.height <= 0) throw new Error('Give each new field a name and positive size.');
-        const box = source.getPage(next.page - 1).getCropBox();
-        if (![next.x, next.y, next.width, next.height].every(Number.isFinite)) throw new Error('Form field coordinates must be finite numbers.');
-        if (next.x < 0 || next.y < 0 || next.x + next.width > box.width || next.y + next.height > box.height) {
-          throw new Error('The new form field falls outside the visible page.');
-        }
-        const field = form.createTextField(next.name.trim());
-        field.addToPage(source.getPage(next.page - 1), { x: box.x + next.x, y: box.y + next.y, width: next.width, height: next.height });
-      }
-      const fields = form.getFields().filter((field): field is PDFTextField => field instanceof PDFTextField);
-      if (!fields.length) throw new Error('This PDF has no editable text form fields.');
       const font = await source.embedFont(StandardFonts.Helvetica);
-      for (const field of fields) {
+      if (options.newFormFields?.length) {
+        await applyNewFormFields(source, options.newFormFields, pageCount, font);
+      }
+      const allFields = form.getFields();
+      if (!allFields.length) throw new Error('This PDF has no editable text form fields.');
+      const textFields = allFields.filter((field): field is PDFTextField => field instanceof PDFTextField);
+      for (const field of textFields) {
         if (Object.hasOwn(values, field.getName())) {
           requireFontCharacters(font, values[field.getName()]);
           field.setText(values[field.getName()]);
@@ -524,17 +705,28 @@ export async function runTool(tool: ToolId, files: File[], options: ToolOptions 
     case 'edit':
     case 'sign': {
       const marks = options.annotations ?? [];
+      const newFields = tool === 'edit' ? (options.newFormFields ?? []) : [];
       const objectEdits = tool === 'edit' ? options.textObjectEdits : undefined;
       if (objectEdits?.length) {
-        if (marks.length) throw new Error('Save added marks and existing text changes as separate edits.');
+        if (marks.length || newFields.length) throw new Error('Save added marks and existing text changes as separate edits.');
         for (const edit of objectEdits) validatePageNumbers([edit.pageIndex + 1], pageCount);
         const { replaceTextObjectsAtIndices } = await import('./existingTextProof');
         const changed = await replaceTextObjectsAtIndices(new Uint8Array(await file.arrayBuffer()), objectEdits, await pdfiumBinary());
         return pdfResult(changed, `${name}-text-edited.pdf`);
       }
-      if (!marks.length) throw new Error('Add at least one mark before saving.');
+      if (!marks.length && !newFields.length) throw new Error('Add at least one mark before saving.');
       if (tool === 'sign' && marks.some((mark) => mark.kind !== 'signature')) throw new Error('Add a drawn signature to sign this PDF.');
-      const font = await source.embedFont(StandardFonts.Helvetica);
+      const helvetica = await source.embedFont(StandardFonts.Helvetica);
+      const fontCache: Partial<Record<'helvetica' | 'times' | 'courier', PDFFont>> = { helvetica };
+      const getFont = async (nameKey?: 'helvetica' | 'times' | 'courier') => {
+        const key = nameKey ?? 'helvetica';
+        if (!fontCache[key]) {
+          const std = key === 'times' ? StandardFonts.TimesRoman : key === 'courier' ? StandardFonts.Courier : StandardFonts.Helvetica;
+          fontCache[key] = await source.embedFont(std);
+        }
+        return fontCache[key]!;
+      };
+
       for (const mark of marks) {
         validatePageNumbers([mark.page], pageCount);
         const page = source.getPage(mark.page - 1);
@@ -542,16 +734,72 @@ export async function runTool(tool: ToolId, files: File[], options: ToolOptions 
         const inside = (x: number, y: number) => Number.isFinite(x) && Number.isFinite(y) && x >= 0 && y >= 0 && x <= box.width && y <= box.height;
         if (mark.kind === 'text') {
           if (!mark.text.trim()) throw new Error('Added text cannot be empty.');
-          requireFontCharacters(font, mark.text);
+          const markFont = await getFont(mark.font);
+          requireFontCharacters(markFont, mark.text);
           const size = mark.size ?? 16;
-          if (!Number.isFinite(size) || size <= 0 || !inside(mark.x, mark.y) || !inside(mark.x + font.widthOfTextAtSize(mark.text, size), mark.y + size)) {
+          const textW = markFont.widthOfTextAtSize(mark.text, size);
+          if (!Number.isFinite(size) || size <= 0 || !inside(mark.x, mark.y) || !inside(mark.x + textW, mark.y + size)) {
             throw new Error('The text mark falls outside the visible page.');
           }
-          page.drawText(mark.text, { x: box.x + mark.x, y: box.y + mark.y, size, font });
+          const rot = mark.rotation ?? 0;
+          const origin = rotatedBottomLeft(mark.x, mark.y, textW, size, rot);
+          page.drawText(mark.text, {
+            x: box.x + origin.x,
+            y: box.y + origin.y,
+            size,
+            font: markFont,
+            color: mark.color ? hexToRgb(mark.color) : undefined,
+            opacity: mark.opacity,
+            rotate: rot ? degrees(-rot) : undefined,
+          });
         } else if (mark.kind === 'rectangle') {
           if (mark.width <= 0 || mark.height <= 0) throw new Error('Shape dimensions must be greater than zero.');
           if (!inside(mark.x, mark.y) || !inside(mark.x + mark.width, mark.y + mark.height)) throw new Error('The shape falls outside the visible page.');
-          page.drawRectangle({ x: box.x + mark.x, y: box.y + mark.y, width: mark.width, height: mark.height, borderWidth: 2 });
+          const rot = mark.rotation ?? 0;
+          const origin = rotatedBottomLeft(mark.x, mark.y, mark.width, mark.height, rot);
+          page.drawRectangle({
+            x: box.x + origin.x,
+            y: box.y + origin.y,
+            width: mark.width,
+            height: mark.height,
+            borderWidth: mark.borderWidth ?? 2,
+            borderColor: mark.color ? hexToRgb(mark.color) : undefined,
+            color: mark.fillColor ? hexToRgb(mark.fillColor) : undefined,
+            opacity: mark.opacity,
+            borderOpacity: mark.opacity,
+            rotate: rot ? degrees(-rot) : undefined,
+          });
+        } else if (mark.kind === 'ellipse') {
+          if (mark.width <= 0 || mark.height <= 0) throw new Error('Shape dimensions must be greater than zero.');
+          if (!inside(mark.x, mark.y) || !inside(mark.x + mark.width, mark.y + mark.height)) throw new Error('The shape falls outside the visible page.');
+          const rot = mark.rotation ?? 0;
+          page.drawEllipse({
+            x: box.x + mark.x + mark.width / 2,
+            y: box.y + mark.y + mark.height / 2,
+            xScale: mark.width / 2,
+            yScale: mark.height / 2,
+            borderWidth: mark.borderWidth ?? 2,
+            borderColor: mark.color ? hexToRgb(mark.color) : undefined,
+            color: mark.fillColor ? hexToRgb(mark.fillColor) : undefined,
+            opacity: mark.opacity,
+            borderOpacity: mark.opacity,
+            rotate: rot ? degrees(-rot) : undefined,
+          });
+        } else if (mark.kind === 'highlight') {
+          if (mark.width <= 0 || mark.height <= 0) throw new Error('Highlight dimensions must be greater than zero.');
+          if (!inside(mark.x, mark.y) || !inside(mark.x + mark.width, mark.y + mark.height)) throw new Error('The highlight falls outside the visible page.');
+          const rot = mark.rotation ?? 0;
+          const origin = rotatedBottomLeft(mark.x, mark.y, mark.width, mark.height, rot);
+          page.drawRectangle({
+            x: box.x + origin.x,
+            y: box.y + origin.y,
+            width: mark.width,
+            height: mark.height,
+            borderWidth: 0,
+            color: hexToRgb(mark.color ?? '#facc15', '#facc15'),
+            opacity: mark.opacity ?? 0.35,
+            rotate: rot ? degrees(-rot) : undefined,
+          });
         } else if (mark.kind === 'image') {
           const match = /^data:image\/(png|jpeg);base64,([A-Za-z0-9+/=]+)$/.exec(mark.dataUrl);
           if (!match) throw new Error('Choose a PNG or JPG image for the page.');
@@ -560,16 +808,36 @@ export async function runTool(tool: ToolId, files: File[], options: ToolOptions 
           if (mark.width <= 0 || mark.height <= 0 || !inside(mark.x, mark.y) || !inside(mark.x + mark.width, mark.y + mark.height)) {
             throw new Error('The image falls outside the visible page.');
           }
-          page.drawImage(image, { x: box.x + mark.x, y: box.y + mark.y, width: mark.width, height: mark.height });
-        } else {
+          const rot = mark.rotation ?? 0;
+          const origin = rotatedBottomLeft(mark.x, mark.y, mark.width, mark.height, rot);
+          page.drawImage(image, {
+            x: box.x + origin.x,
+            y: box.y + origin.y,
+            width: mark.width,
+            height: mark.height,
+            opacity: mark.opacity,
+            rotate: rot ? degrees(-rot) : undefined,
+          });
+        } else if ('points' in mark) {
           if (mark.points.length < 2) throw new Error('Draw at least one stroke segment.');
           if (!mark.points.every((point) => inside(point.x, point.y))) throw new Error('The drawn mark falls outside the visible page.');
           const thickness = mark.thickness ?? 2;
           if (!Number.isFinite(thickness) || thickness <= 0) throw new Error('Stroke thickness must be greater than zero.');
+          const lineColor = mark.color ? hexToRgb(mark.color) : undefined;
           for (let index = 1; index < mark.points.length; index++) {
-            page.drawLine({ start: { x: box.x + mark.points[index - 1].x, y: box.y + mark.points[index - 1].y }, end: { x: box.x + mark.points[index].x, y: box.y + mark.points[index].y }, thickness });
+            page.drawLine({
+              start: { x: box.x + mark.points[index - 1].x, y: box.y + mark.points[index - 1].y },
+              end: { x: box.x + mark.points[index].x, y: box.y + mark.points[index].y },
+              thickness,
+              color: lineColor,
+              opacity: mark.opacity,
+            });
           }
         }
+      }
+      if (newFields.length) {
+        await applyNewFormFields(source, newFields, pageCount, helvetica);
+        source.getForm().updateFieldAppearances(helvetica);
       }
       return pdfResult(await source.save(), `${name}-${tool === 'sign' ? 'signed' : 'edited'}.pdf`);
     }

@@ -203,4 +203,25 @@ describe('Phase 2 local PDF tools', () => {
     await expect(runTool('edit', [file], { annotations: [{ kind: 'text', page: 1, x: 50, y: 400, text: 'हिंदी' }] })).rejects.toThrow(/font.*characters/i);
     await expect(runTool('forms', [file], { newFormFields: [{ name: 'test', page: 1, x: 50, y: 300, width: 120, height: 28 }], formValues: { test: 'हिंदी' } })).rejects.toThrow(/font.*characters/i);
   });
+
+  it('creates rotated checkbox, dropdown, and text fields alongside styled shapes in edit mode', async () => {
+    const file = await samplePdf();
+    const result = await runTool('edit', [file], {
+      annotations: [
+        { kind: 'text', page: 1, x: 80, y: 450, text: 'Rotated note', size: 16, font: 'times', color: '#984e34', rotation: 15, opacity: 0.9 },
+        { kind: 'highlight', page: 1, x: 60, y: 350, width: 140, height: 20, color: '#facc15', opacity: 0.35 },
+        { kind: 'ellipse', page: 1, x: 100, y: 200, width: 80, height: 50, color: '#1d4ed8', borderWidth: 2 },
+      ],
+      newFormFields: [
+        { name: 'Agree', page: 1, x: 50, y: 120, width: 22, height: 22, fieldType: 'checkbox', checked: true, required: true, rotation: 90 },
+        { name: 'Plan', page: 1, x: 100, y: 120, width: 140, height: 26, fieldType: 'dropdown', options: ['Basic', 'Pro'], defaultValue: 'Pro', rotation: 180 },
+      ],
+    });
+    const reopened = await PDFDocument.load(await result.blob.arrayBuffer());
+    const form = reopened.getForm();
+    expect(form.getCheckBox('Agree').isChecked()).toBe(true);
+    expect(form.getCheckBox('Agree').isRequired()).toBe(true);
+    expect(form.getDropdown('Plan').getSelected()).toEqual(['Pro']);
+    expect(await pageText(await result.blob.arrayBuffer(), 1)).toContain('Rotated note');
+  });
 });

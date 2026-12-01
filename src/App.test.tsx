@@ -9,6 +9,7 @@ const pdfMocks = vi.hoisted(() => ({
   inspectPdf: vi.fn(async () => ({ pageCount: 3, pageSizes: [{ width: 612, height: 792 }, { width: 612, height: 792 }, { width: 612, height: 792 }] })),
   renderPdfPage: vi.fn(async () => new Blob(['preview'], { type: 'image/png' })),
   inspectFormFields: vi.fn(async () => [{ name: 'Full name', value: '', type: 'text' }]),
+  inspectFormFieldWidgets: vi.fn(async () => []),
   inspectEditableWords: vi.fn(async () => [{ pageIndex: 0, objectIndex: 3, objectText: 'Alpha Beta', start: 6, end: 10, text: 'Beta', x: 100, y: 100, width: 42, height: 18 }]),
   runTool: vi.fn(async () => ({ blob: new Blob(['output'], { type: 'application/pdf' }), filename: 'result.pdf', mimeType: 'application/pdf' })),
 }));
@@ -674,5 +675,139 @@ describe('PDF workspace controls', () => {
     await user.click(screen.getByRole('button', { name: 'Clear all' }));
     expect(screen.queryByRole('textbox', { name: 'Text on page' })).toBeNull();
     expect(screen.getByRole('heading', { name: 'Add your PDF files' })).toBeTruthy();
+  });
+
+  it('shows live watermark, page numbers, and crop overlays and toggles original comparison', async () => {
+    const user = openTool('watermark');
+    await uploadPdf(user);
+    await user.type(screen.getByRole('textbox', { name: 'Watermark text' }), 'CONFIDENTIAL');
+    const preview = screen.getByLabelText('Document preview');
+    expect(within(preview).getByText('CONFIDENTIAL')).toBeTruthy();
+    await user.click(screen.getByRole('button', { name: 'Original' }));
+    expect(within(preview).queryByText('CONFIDENTIAL')).toBeNull();
+    await user.click(screen.getByRole('button', { name: 'Live preview' }));
+    expect(within(preview).getByText('CONFIDENTIAL')).toBeTruthy();
+  });
+
+  it('shows live page number and crop dimensions on the document stage', async () => {
+    const user = openTool('page-numbers');
+    await uploadPdf(user);
+    await user.type(screen.getByRole('textbox', { name: 'Prefix' }), 'P-');
+    const preview = screen.getByLabelText('Document preview');
+    expect(within(preview).getByText('P-1')).toBeTruthy();
+    await user.click(within(preview).getByRole('button', { name: 'Next' }));
+    expect(within(preview).getByText('P-2')).toBeTruthy();
+
+    cleanup();
+    const cropUser = openTool('crop');
+    await uploadPdf(cropUser);
+    expect(within(screen.getByLabelText('Document preview')).getByText(/Kept area: 588 × 768 pt/)).toBeTruthy();
+  });
+
+  it('supports undo, redo, and removing individual marks in the PDF editor', async () => {
+    const user = openTool('edit');
+    await uploadPdf(user);
+    const stage = screen.getByRole('button', { name: 'PDF editing canvas' });
+    vi.spyOn(stage, 'getBoundingClientRect').mockReturnValue({ left: 0, top: 0, width: 500, height: 500, right: 500, bottom: 500, x: 0, y: 0, toJSON: () => ({}) });
+    await user.type(screen.getByRole('textbox', { name: 'Text to add' }), 'Stamp');
+    fireEvent.click(stage, { clientX: 200, clientY: 200 });
+    expect(screen.getByText('1 addition')).toBeTruthy();
+    await user.click(screen.getByRole('button', { name: 'Undo last' }));
+    expect(screen.getByText('0 additions')).toBeTruthy();
+    await user.click(screen.getByRole('button', { name: 'Redo last' }));
+    expect(screen.getByText('1 addition')).toBeTruthy();
+    await user.click(screen.getByRole('button', { name: 'Remove addition 1' }));
+    expect(screen.getByText('0 additions')).toBeTruthy();
+  });
+
+  it('switches to Applied output after processing and supports handing off to another tool', async () => {
+    const user = openTool('rotate');
+    await uploadPdf(user);
+    await user.click(screen.getByRole('button', { name: 'Process Rotate PDF' }));
+    await screen.findByRole('link', { name: 'Download' });
+    expect(screen.getByRole('button', { name: 'Applied output' }).getAttribute('aria-pressed')).toBe('true');
+    await user.click(screen.getByRole('button', { name: 'Edit PDF' }));
+    await screen.findByRole('heading', { name: 'Edit PDF', level: 1 });
+    expect(await screen.findByRole('button', { name: 'PDF editing canvas' })).toBeTruthy();
+  });
+
+  it('inserts a rotatable, resizable field inside Edit PDF and allows configuring its type and dimensions', async () => {
+    const user = openTool('edit');
+    const file = await uploadPdf(user);
+    await user.click(screen.getByRole('button', { name: 'Insert field' }));
+    const stage = screen.getByRole('button', { name: 'PDF editing canvas' });
+    vi.spyOn(stage, 'getBoundingClientRect').mockReturnValue({ left: 0, top: 0, width: 500, height: 500, right: 500, bottom: 500, x: 0, y: 0, toJSON: () => ({}) });
+    await user.type(screen.getByRole('textbox', { name: 'New field name' }), 'SignatureDate');
+    fireEvent.click(stage, { clientX: 200, clientY: 200 });
+    expect(screen.getByText('Selected field: SignatureDate')).toBeTruthy();
+    await user.click(screen.getByRole('button', { name: '90°' }));
+    const widthInput = screen.getByRole('spinbutton', { name: 'Width (pt)' });
+    await user.clear(widthInput);
+    await user.type(widthInput, '220');
+    await user.click(screen.getByRole('button', { name: 'Process Edit PDF' }));
+    expect(pdfMocks.runTool).toHaveBeenCalledWith('edit', [file], {
+      annotations: [],
+      newFormFields: [expect.objectContaining({ name: 'SignatureDate', width: 220, rotation: 90 })],
+    });
+  });
+
+  it('places highlight and ellipse marks and lets users transform them in Select mode', async () => {
+    const user = openTool('edit');
+    const file = await uploadPdf(user);
+    const stage = screen.getByRole('button', { name: 'PDF editing canvas' });
+    vi.spyOn(stage, 'getBoundingClientRect').mockReturnValue({ left: 0, top: 0, width: 500, height: 500, right: 500, bottom: 500, x: 0, y: 0, toJSON: () => ({}) });
+    await user.click(screen.getByRole('button', { name: 'Highlight' }));
+    fireEvent.click(stage, { clientX: 150, clientY: 150 });
+    await user.click(screen.getByRole('button', { name: 'Ellipse' }));
+    fireEvent.click(stage, { clientX: 250, clientY: 250 });
+    expect(screen.getByText('2 additions')).toBeTruthy();
+    await user.click(screen.getByRole('button', { name: 'Select' }));
+    await user.click(screen.getByRole('button', { name: '+90°' }));
+    await user.click(screen.getByRole('button', { name: 'Process Edit PDF' }));
+    expect(pdfMocks.runTool).toHaveBeenCalledWith('edit', [file], {
+      annotations: [
+        expect.objectContaining({ kind: 'highlight', page: 1 }),
+        expect.objectContaining({ kind: 'ellipse', page: 1, rotation: 90 }),
+      ],
+    });
+  });
+
+  it('supports draggable, resizable, rotatable checkbox and dropdown fields in PDF forms', async () => {
+    pdfMocks.inspectFormFields.mockResolvedValueOnce([]);
+    const user = openTool('forms');
+    const file = await uploadPdf(user);
+    await screen.findByText('No fillable text fields were found in this PDF.');
+    await user.selectOptions(screen.getByRole('combobox', { name: 'Field type' }), 'checkbox');
+    await user.type(screen.getByRole('textbox', { name: 'New field name' }), 'Consent');
+    await user.click(screen.getByRole('button', { name: 'Add field' }));
+    expect(screen.getByText('Selected field: Consent')).toBeTruthy();
+    await user.click(screen.getByRole('checkbox', { name: 'Checked by default' }));
+    await user.click(screen.getByRole('button', { name: '180°' }));
+    await user.click(screen.getByRole('button', { name: 'Process PDF forms' }));
+    expect(pdfMocks.runTool).toHaveBeenCalledWith('forms', [file], {
+      formValues: {},
+      newFormFields: [expect.objectContaining({ name: 'Consent', fieldType: 'checkbox', checked: true, rotation: 180 })],
+    });
+  });
+
+  it('opens Convert PDF and All PDF tools mega-dropdowns and navigates via header', async () => {
+    const user = userEvent.setup();
+    render(<App />);
+
+    const convertBtn = screen.getByRole('button', { name: /Convert PDF/i });
+    await user.click(convertBtn);
+    const convertRegion = screen.getByRole('region', { name: 'Convert PDF tools' });
+    expect(within(convertRegion).getByRole('button', { name: 'PDF to JPG' })).toBeTruthy();
+    await user.keyboard('{Escape}');
+    expect(screen.queryByRole('region', { name: 'Convert PDF tools' })).toBeNull();
+
+    const allBtn = screen.getByRole('button', { name: /All PDF tools/i });
+    await user.click(allBtn);
+    const allRegion = screen.getByRole('region', { name: 'All PDF tools menu' });
+    for (const category of categories) {
+      expect(within(allRegion).getByText(category, { selector: '.mega-col-title' })).toBeTruthy();
+    }
+    await user.click(within(allRegion).getByRole('button', { name: 'Compress PDF' }));
+    expect(await screen.findByRole('heading', { name: 'Compress PDF', level: 1 })).toBeTruthy();
   });
 });
