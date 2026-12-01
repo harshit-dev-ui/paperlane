@@ -224,7 +224,18 @@ describe('PDF workspace controls', () => {
     await user.click(screen.getByRole('button', { name: 'JPG' }));
     await user.click(screen.getByRole('button', { name: 'PNG' }));
     await user.click(screen.getByRole('button', { name: 'Process PDF to JPG' }));
-    expect(pdfMocks.runTool).toHaveBeenCalledWith('pdf-to-image', [file], { imageFormat: 'png', pageRanges: '1-3' });
+    expect(pdfMocks.runTool).toHaveBeenCalledWith('pdf-to-image', [file], { imageFormat: 'png', imageWidth: 1600, imageQuality: 0.9, pageRanges: '1-3' });
+  });
+
+  it('passes custom image resolution and JPG quality to processing', async () => {
+    const user = openTool('pdf-to-image');
+    const file = await uploadPdf(user);
+    await user.clear(screen.getByRole('spinbutton', { name: 'Output width (pixels)' }));
+    await user.type(screen.getByRole('spinbutton', { name: 'Output width (pixels)' }), '2400');
+    await user.clear(screen.getByRole('spinbutton', { name: 'JPG quality (percent)' }));
+    await user.type(screen.getByRole('spinbutton', { name: 'JPG quality (percent)' }), '72');
+    await user.click(screen.getByRole('button', { name: 'Process PDF to JPG' }));
+    expect(pdfMocks.runTool).toHaveBeenCalledWith('pdf-to-image', [file], { imageFormat: 'jpg', imageWidth: 2400, imageQuality: 0.72, pageRanges: '1-3' });
   });
 
   it('lets a user export just one or several chosen PDF pages to images', async () => {
@@ -236,11 +247,11 @@ describe('PDF workspace controls', () => {
     expect((screen.getByRole('button', { name: 'Process PDF to JPG' }) as HTMLButtonElement).disabled).toBe(true);
     await user.type(pages, '2');
     await user.click(screen.getByRole('button', { name: 'Process PDF to JPG' }));
-    expect(pdfMocks.runTool).toHaveBeenLastCalledWith('pdf-to-image', [file], { imageFormat: 'jpg', pageRanges: '2' });
+    expect(pdfMocks.runTool).toHaveBeenLastCalledWith('pdf-to-image', [file], { imageFormat: 'jpg', imageWidth: 1600, imageQuality: 0.9, pageRanges: '2' });
     await user.clear(pages);
     await user.type(pages, '1, 3');
     await user.click(screen.getByRole('button', { name: 'Process PDF to JPG' }));
-    expect(pdfMocks.runTool).toHaveBeenLastCalledWith('pdf-to-image', [file], { imageFormat: 'jpg', pageRanges: '1, 3' });
+    expect(pdfMocks.runTool).toHaveBeenLastCalledWith('pdf-to-image', [file], { imageFormat: 'jpg', imageWidth: 1600, imageQuality: 0.9, pageRanges: '1, 3' });
   });
 
   it('accepts PNG images for JPG to PDF and rejects an invalid type', async () => {

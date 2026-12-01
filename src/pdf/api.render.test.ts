@@ -4,7 +4,7 @@ import JSZip from 'jszip';
 import { PDFDocument } from 'pdf-lib';
 import { renderPdfPage, runTool } from './api';
 
-const rendering = vi.hoisted(() => ({ pages: 2, destroy: vi.fn(async () => {}), cleanup: vi.fn() }));
+const rendering = vi.hoisted(() => ({ pages: 2, destroy: vi.fn(async () => {}), cleanup: vi.fn(), dimensions: [] as { width: number; height: number; quality: number | undefined }[] }));
 
 vi.mock('pdfjs-dist', () => ({
   GlobalWorkerOptions: { workerSrc: '' },
@@ -44,8 +44,10 @@ beforeEach(() => {
   rendering.pages = 2;
   rendering.destroy.mockClear();
   rendering.cleanup.mockClear();
+  rendering.dimensions = [];
   vi.spyOn(HTMLCanvasElement.prototype, 'getContext').mockReturnValue({} as CanvasRenderingContext2D);
-  vi.spyOn(HTMLCanvasElement.prototype, 'toBlob').mockImplementation((callback, type) => {
+  vi.spyOn(HTMLCanvasElement.prototype, 'toBlob').mockImplementation(function (this: HTMLCanvasElement, callback, type, quality) {
+    rendering.dimensions.push({ width: this.width, height: this.height, quality });
     callback(new Blob(['rendered page'], { type: type ?? 'image/png' }));
   });
 });
@@ -72,6 +74,14 @@ describe('PDF page rendering and image export', () => {
     const result = await runTool('pdf-to-image', [await mockPdf()], { imageFormat: 'png' });
     expect(result.filename).toBe('mock-page-1.png');
     expect(result.mimeType).toBe('image/png');
+  });
+
+  it('uses requested output width and JPG quality without changing aspect ratio', async () => {
+    rendering.pages = 1;
+    await runTool('pdf-to-image', [await mockPdf()], { imageFormat: 'jpg', imageWidth: 2400, imageQuality: 0.72 });
+    expect(rendering.dimensions).toEqual([{ width: 2400, height: 3360, quality: 0.72 }]);
+    await expect(runTool('pdf-to-image', [await mockPdf()], { imageWidth: 200 })).rejects.toThrow(/width/);
+    await expect(runTool('pdf-to-image', [await mockPdf()], { imageQuality: 1.2 })).rejects.toThrow(/quality/);
   });
 
   it('exports only selected PDF pages and rejects invalid or repeated selections', async () => {

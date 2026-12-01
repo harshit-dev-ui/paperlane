@@ -34,6 +34,8 @@ export interface ToolOptions {
   removePages?: number[];
   rotation?: 90 | 180 | 270;
   imageFormat?: 'jpg' | 'png';
+  imageWidth?: number;
+  imageQuality?: number;
   pageNumberPosition?: 'top-left' | 'top-center' | 'top-right' | 'bottom-left' | 'bottom-center' | 'bottom-right';
   pageNumberStart?: number;
   pageNumberFont?: 'helvetica' | 'times' | 'courier';
@@ -207,7 +209,7 @@ async function loadPdfForRendering(file: File) {
 
 type PdfJsDocument = Awaited<ReturnType<typeof loadPdfForRendering>>['document'];
 
-async function renderLoadedPage(pdf: PdfJsDocument, pageNumber: number, maxWidth: number, mimeType: string): Promise<Blob> {
+async function renderLoadedPage(pdf: PdfJsDocument, pageNumber: number, maxWidth: number, mimeType: string, quality = 0.9): Promise<Blob> {
   if (!Number.isInteger(pageNumber) || pageNumber < 1 || pageNumber > pdf.numPages) {
     throw new Error(`Page ${pageNumber} is outside this document (1-${pdf.numPages}).`);
   }
@@ -221,7 +223,7 @@ async function renderLoadedPage(pdf: PdfJsDocument, pageNumber: number, maxWidth
   if (!context) throw new Error('This browser cannot render PDF pages.');
   await page.render({ canvasContext: context, viewport }).promise;
   const blob = await new Promise<Blob>((resolve, reject) => {
-    canvas.toBlob((value) => value ? resolve(value) : reject(new Error('Could not create an image from this page.')), mimeType, 0.9);
+    canvas.toBlob((value) => value ? resolve(value) : reject(new Error('Could not create an image from this page.')), mimeType, quality);
   });
   page.cleanup();
   return blob;
@@ -269,6 +271,10 @@ export async function runTool(tool: ToolId, files: File[], options: ToolOptions 
   if (tool === 'pdf-to-image') {
     const format = options.imageFormat === 'jpg' ? 'jpg' : 'png';
     const mimeType = format === 'jpg' ? 'image/jpeg' : 'image/png';
+    const width = options.imageWidth ?? 1600;
+    if (!Number.isInteger(width) || width < 300 || width > 4000) throw new Error('Image width must be between 300 and 4000 pixels.');
+    const quality = options.imageQuality ?? 0.9;
+    if (!Number.isFinite(quality) || quality < 0.1 || quality > 1) throw new Error('JPG quality must be between 10% and 100%.');
     const entries: { name: string; data: Blob }[] = [];
     const { document: pdf, task } = await loadPdfForRendering(file);
     try {
@@ -277,7 +283,7 @@ export async function runTool(tool: ToolId, files: File[], options: ToolOptions 
         : parsePageRanges(options.pageRanges, pdf.numPages).flat();
       if (new Set(selected).size !== selected.length) throw new Error('Select each page only once.');
       for (const pageNumber of selected) {
-        entries.push({ name: `${stem(file.name)}-page-${pageNumber}.${format}`, data: await renderLoadedPage(pdf, pageNumber, 1600, mimeType) });
+        entries.push({ name: `${stem(file.name)}-page-${pageNumber}.${format}`, data: await renderLoadedPage(pdf, pageNumber, width, mimeType, quality) });
       }
     } finally {
       await task.destroy();

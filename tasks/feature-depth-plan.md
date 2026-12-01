@@ -36,3 +36,7 @@ The original roadmap orders new catalog tools before improving existing controls
 ## Retrospective after step 1
 
 Page numbering now exposes start value, prefix, suffix, three fonts, size, color, six positions, edge margin, and ordered page selection. The processor rejects invalid pages, duplicate selections, and labels that cannot fit. Focused tests reopen output through PDF.js and check text and placement. This validates the first step's UI-to-output path. It does not validate visual consistency across all viewers or complete the remaining rows. Before proceeding to image conversion, add a representative browser visual check when desktop control is available, and keep the same output-based acceptance standard.
+
+## UI correction and step 2
+
+The first pass added controls faster than the narrow settings column could display them. Shared select styling was missing and adjacent labels had no vertical separation. Settings are now grouped into labeled sections with full-width controls and consistent spacing. Every later feature change must include a layout check at desktop and mobile widths before it is considered finished. PDF-to-image now adds output width and JPEG quality controls, validated by the canvas dimensions and encoding quality used for export. A visual browser check remains necessary because the headless Chromium capture did not complete in this environment.
