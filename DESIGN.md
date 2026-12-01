@@ -19,7 +19,7 @@ Paperlane is a browser-based PDF workbench. The primary flow is choose an operat
 
 - The catalog starts with one practical introduction and a Merge PDF entry point. Ready tools appear first; planned tools require an explicit reveal.
 - Categories guide browsing. The tool index uses rows so names and descriptions can be scanned without a wall of equal-sized cards.
-- A workspace keeps file selection as the main action and settings beside it on wide screens, below it on narrow screens.
+- A tool opens a focused intake page without the catalog header or footer. Once files are selected, the page becomes a document workspace: file controls and a large source preview on the left, operation settings and processing on the right. On narrow screens, the preview precedes settings in reading and focus order.
 - Browser processing and download states should always be explained in plain language. Color is paired with labels and icons so status is understandable without color vision.
 
 ## Type and interaction

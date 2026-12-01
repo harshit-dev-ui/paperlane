@@ -1,6 +1,6 @@
 # Browser-only PDF tools: product requirements
 
-Status: requirements agreed in principle, 2026-11-29. The target is the iLovePDF tool-picker flow and its full PDF tool catalog, with Sejda-style editing of existing PDF text. Processing must happen in the visitor's browser. Releases will be phased.
+Status: revised scope, 2026-12-01. The target is the iLovePDF tool-picker flow with the 25 tools listed below and Sejda-style editing of existing PDF text. Processing must happen in the visitor's browser. Releases will be phased.
 
 ## Product goal
 
@@ -9,9 +9,9 @@ Build a responsive PDF website. A visitor chooses an operation, selects or drops
 ## Non-negotiable constraints
 
 - No uploaded document, image, extracted text, password, or signature is sent to an application server or third-party API. There is no backend in the current product scope. This rule takes priority over exact parity with remote-only features.
-- Bundle processing libraries, workers, fonts, and OCR/model files with the site or serve them as static assets. Once loaded, operations must work without network access.
+- Bundle processing libraries, workers, and fonts with the site or serve them as static assets. Once loaded, operations must work without network access.
 - Files remain in browser memory for the active session unless the visitor explicitly downloads them. Provide a clear reset action. Do not silently store documents in localStorage or IndexedDB.
-- Be honest about fidelity and security. A visible black box is not redaction; a drawn signature is not a cryptographic signature; an image-only PDF is not a searchable PDF; and a converted Office file must not be described as layout-faithful without validation.
+- Be honest about fidelity and security. A drawn signature is not a cryptographic signature; an image-only PDF is not a searchable PDF; and a converted Office file must not be described as layout-faithful without validation.
 - Use distinct branding and visual design. The cited sites are functional references, not assets to copy.
 
 ## Main user flow
@@ -25,17 +25,16 @@ Build a responsive PDF website. A visitor chooses an operation, selects or drops
 
 ## Tool catalog target
 
-The selected tool catalog has 30 tools. Each must have its own route/card and a defined input, options, output, and verification fixture before it is claimed as implemented.
+The current scoped tool catalog has 25 tools. Each must have its own route/card and a defined input, options, output, and verification fixture before it is claimed as implemented.
 
 | Category | Tools | Browser-only assessment |
 | --- | --- | --- |
 | Organize | Merge PDF; Split PDF; Remove pages; Extract pages; Organize PDF; Scan to PDF | Core PDF page operations are straightforward. Scanning uses the device camera when available. |
-| Optimize | Compress PDF; Repair PDF; OCR PDF | Require careful quality checks, recovery limits, and locally bundled OCR/WASM resources. |
+| Optimize | Compress PDF | Reports genuine savings without changing searchable text. |
 | Convert to PDF | JPG to PDF; Word to PDF; PowerPoint to PDF; Excel to PDF; HTML to PDF | Images and user-supplied HTML are practical. Office rendering needs a separate fidelity proof. A remote HTML URL cannot be fetched reliably across site origins. |
 | Convert from PDF | PDF to JPG; PDF to Word; PDF to PowerPoint; PDF to Excel; PDF to PDF/A | Images are practical. Editable Office output and PDF/A compliance need dedicated conversion and validation engines. |
 | Edit | Rotate PDF; Add page numbers; Add watermark; Crop PDF; Edit PDF; PDF Forms | Page tools and added content are practical. Editing existing page text in place, as Sejda offers, is a required advanced capability with its own feasibility and fidelity gate. |
-| Security | Unlock PDF; Protect PDF; Sign PDF; Redact PDF; Compare PDF | Need local crypto/PDF engine and security tests. Local drawn signatures are possible; asking another person to sign requires a delivery service and is outside strict local processing. True redaction must remove underlying content. |
-| Automation | Reusable workflows that chain supported tools | Store only user-created operation settings locally, with explicit consent; process each document in memory. A chain cannot include an unavailable tool. |
+| Security | Protect PDF; Sign PDF | Password protection uses local encryption. A drawn signature is a visible mark, not a cryptographic signature. |
 
 ## Processing design
 
@@ -49,8 +48,8 @@ The selected tool catalog has 30 tools. Each must have its own route/card and a 
 
 1. **Core workflow:** tool grid, local file handling, Merge, Split, Organize, Remove, Extract, Rotate, JPG to PDF, and PDF to JPG. These must produce correct downloadable files.
 2. **Document editing:** added text/images/shapes, freehand markups, local signatures, page numbers, watermark, crop, fillable forms, and direct editing of existing PDF text. Direct editing must have tested document support and clear limits; an opaque overlay does not count as changing existing text.
-3. **Advanced local tools:** compression, OCR, repair, protection/unlocking, actual redaction, compare, and converters that pass feasibility fixtures.
-4. **Parity review:** every catalog item and reusable workflow must be either verified working with documented limits or explicitly identified as blocked by the browser-only constraint. Never expose a tool card as working before its processor passes.
+3. **Advanced local tools:** password protection and Word, PowerPoint, Excel, HTML, and PDF/A converters that pass feasibility fixtures.
+4. **Scope review:** every catalog item must be verified working with documented limits or explicitly identified as blocked by the browser-only constraint. Never expose a tool card as working before its processor passes.
 
 ## Quality and acceptance
 
@@ -59,7 +58,7 @@ The selected tool catalog has 30 tools. Each must have its own route/card and a 
 - Test malformed, password-protected, zero-page, image-only, large, and multi-language input where relevant; failures must not produce a misleading success download.
 - Generated PDFs reopen in at least two independent viewers. For text-preserving tools, extracted text remains selectable and in expected order.
 - Keyboard users can choose files, configure options, process, and download. Mobile layouts keep all primary actions reachable.
-- Compression reports before/after size and whether text/searchability or image quality changed. Redaction tests must confirm removed content cannot be extracted from the output.
+- Compression reports before/after size and whether text/searchability or image quality changed.
 
 ## Settled product decisions
 
@@ -69,7 +68,7 @@ The selected tool catalog has 30 tools. Each must have its own route/card and a 
 
 ## Open implementation question
 
-- Which browsers and minimum devices should advanced OCR support? Use current desktop Chrome/Edge/Firefox and mobile Safari/Chrome as the provisional test targets.
+- Verify the advanced converters on additional browsers and representative documents before making broad fidelity claims.
 
 ## Research sources
 
@@ -78,5 +77,4 @@ The selected tool catalog has 30 tools. Each must have its own route/card and a 
 - Sejda current catalog and editor: https://www.sejda.com/ and https://www.sejda.com/pdf-editor
 - PDF.js rendering architecture: https://mozilla.github.io/pdf.js/getting_started/
 - pdf-lib capabilities and limitations: https://github.com/Hopding/pdf-lib#limitations
-- Tesseract.js browser OCR scope: https://github.com/naptha/tesseract.js#project-scope
 - PDFium text-editing API: https://pdfium.googlesource.com/pdfium/+/refs/heads/main/public/fpdf_edit.h

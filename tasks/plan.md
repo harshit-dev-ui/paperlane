@@ -10,7 +10,7 @@ Build a local-processing PDF tool website with the iLovePDF-style flow: choose t
 
 - Static, client-rendered app; no processing endpoint, account, or document storage.
 - One tool registry and shared file/preview/download components, with a separate processor for each operation.
-- Use PDF.js for rendering and pdf-lib for modification only where their documented capabilities fit. Any encryption, redaction, OCR, or Office engine requires a browser fixture before it is added.
+- Use PDF.js for rendering and pdf-lib for modification only where their documented capabilities fit. Password protection and Office conversion require browser fixtures.
 - UI must never advertise a tool as ready merely because its card exists.
 
 ## Dependency order and tasks
@@ -46,19 +46,18 @@ Supported limits: direct text editing needs PDFium-decodable text objects on unr
 ### Phase 3: advanced local processing
 
 12. Research and prototype compression; measure size, fidelity, and text preservation on fixtures before enabling it.
-13. OCR scanned pages locally and generate searchable PDFs; validate languages and memory limits.
-14. Prototype repair, protect, unlock, and true redaction with suitable local engines; use corruption and extraction fixtures.
-15. Compare two PDFs and report page-level/visual differences.
-16. Prototype locally supplied HTML to PDF.
-17. Prove Office import/export and PDF/A conformance with representative fixtures before exposing each converter.
+13. Protect PDF with a local encryption engine; verify correct and incorrect passwords.
+14. Convert locally supplied HTML to PDF and disclose the image-based result.
+15. Convert DOCX/PPTX/XLSX to PDF and PDF to DOCX/PPTX/XLSX, with visible fidelity limits.
+16. Convert PDF to PDF/A and independently validate conformance.
 
 Checkpoint: each advanced tool has a documented fidelity/security result, an output fixture, and an honest UI limit.
 
 ### Phase 4: catalog parity and release
 
-18. Add reusable local workflows that chain completed tools, with per-step status and downloadable final output.
-19. Audit all 30 catalog tools against `SPEC.md`, fill supported gaps, and label constrained operations.
-20. Run cross-browser, keyboard, mobile, offline, and no-upload checks; fix failures.
+17. Deepen existing tools where their options or interaction are incomplete.
+18. Audit all 25 scoped catalog tools against `SPEC.md` and their output fixtures.
+19. Run cross-browser, keyboard, mobile, offline, and no-upload checks; fix failures.
 
 ## Risks and mitigations
 
@@ -66,8 +65,7 @@ Checkpoint: each advanced tool has a documented fidelity/security result, an out
 | --- | --- | --- |
 | In-browser memory exhaustion on large PDFs | High | Page-at-a-time rendering, workers, file-size guidance, cancellation, and real-device tests. |
 | Office conversion loses layout or editability | High | Fixture gate; never market as faithful until verified. |
-| Redaction leaves hidden original content | High | Extraction and binary-inspection tests; withhold tool until proven. |
-| Local OCR models are too slow or large | Medium | Device capability checks, bundled assets, progress, and clear limits. |
+| PDF/A output fails conformance | High | Validate independently with veraPDF. |
 | Browser-only rule conflicts with remote features | High | Browser-only rule wins; explain unavailable remote-only behavior in the product. |
 
 ## Open questions

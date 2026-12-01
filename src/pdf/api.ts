@@ -12,6 +12,14 @@ export type ToolId =
   | 'remove'
   | 'rotate'
   | 'image-to-pdf'
+  | 'html-to-pdf'
+  | 'word-to-pdf'
+  | 'powerpoint-to-pdf'
+  | 'excel-to-pdf'
+  | 'pdf-to-word'
+  | 'pdf-to-powerpoint'
+  | 'pdf-to-excel'
+  | 'pdf-to-pdfa'
   | 'pdf-to-image'
   | 'page-numbers'
   | 'watermark'
@@ -20,7 +28,8 @@ export type ToolId =
   | 'scan-to-pdf'
   | 'edit'
   | 'sign'
-  | 'compress';
+  | 'compress'
+  | 'protect';
 
 export type EditorMark =
   | { kind: 'text'; page: number; x: number; y: number; text: string; size?: number }
@@ -59,10 +68,13 @@ export interface ToolOptions {
   watermarkColor?: string;
   watermarkPages?: string;
   cropMargin?: number;
+  cropMargins?: { left: number; right: number; top: number; bottom: number };
+  cropPages?: string;
   formValues?: Record<string, string>;
   newFormFields?: { name: string; page: number; x: number; y: number; width: number; height: number }[];
   annotations?: EditorMark[];
   textObjectEdits?: TextObjectEdit[];
+  protectPassword?: string;
 }
 
 export interface ToolResult {
@@ -75,7 +87,9 @@ export const supportedTools: readonly ToolId[] = [
   'merge', 'split', 'extract', 'organize', 'remove', 'rotate', 'image-to-pdf', 'pdf-to-image',
   'page-numbers', 'watermark', 'crop', 'forms', 'scan-to-pdf',
   'edit', 'sign',
-  'compress',
+  'compress', 'protect', 'html-to-pdf',
+  'word-to-pdf', 'powerpoint-to-pdf', 'excel-to-pdf',
+  'pdf-to-word', 'pdf-to-powerpoint', 'pdf-to-excel', 'pdf-to-pdfa',
 ];
 
 const PDF_MIME = 'application/pdf';
@@ -244,6 +258,34 @@ export async function renderPdfPage(file: File, pageNumber: number, maxWidth = 2
 }
 
 export async function runTool(tool: ToolId, files: File[], options: ToolOptions = {}): Promise<ToolResult> {
+  if (['word-to-pdf', 'powerpoint-to-pdf', 'excel-to-pdf', 'pdf-to-word', 'pdf-to-powerpoint', 'pdf-to-excel'].includes(tool)) {
+    requireFiles(files, 1, 1);
+    const converters = await import('./officeConversions');
+    const processor = {
+      'word-to-pdf': converters.convertDocxToPdf,
+      'powerpoint-to-pdf': converters.convertPptxToPdf,
+      'excel-to-pdf': converters.convertXlsxToPdf,
+      'pdf-to-word': converters.convertPdfToDocx,
+      'pdf-to-powerpoint': converters.convertPdfToPptx,
+      'pdf-to-excel': converters.convertPdfToXlsx,
+    }[tool as 'word-to-pdf' | 'powerpoint-to-pdf' | 'excel-to-pdf' | 'pdf-to-word' | 'pdf-to-powerpoint' | 'pdf-to-excel'];
+    return processor(files[0]);
+  }
+  if (tool === 'html-to-pdf') {
+    requireFiles(files, 1, 1);
+    const { convertHtmlToPdf } = await import('./htmlToPdf');
+    return convertHtmlToPdf(files[0]);
+  }
+  if (tool === 'protect') {
+    requireFiles(files, 1, 1);
+    const { protectPdfInWorker } = await import('./protectClient');
+    return protectPdfInWorker(files[0], options.protectPassword ?? '');
+  }
+  if (tool === 'pdf-to-pdfa') {
+    requireFiles(files, 1, 1);
+    const { convertPdfToPdfaInWorker } = await import('./pdfaClient');
+    return convertPdfToPdfaInWorker(files[0]);
+  }
   if (tool === 'merge') {
     requireFiles(files, 2);
     const output = await PDFDocument.create();
@@ -439,11 +481,17 @@ export async function runTool(tool: ToolId, files: File[], options: ToolOptions 
     }
     case 'crop': {
       const margin = options.cropMargin ?? 0;
-      if (!Number.isFinite(margin) || margin < 0) throw new Error('Crop margin must be zero or greater.');
-      for (const page of source.getPages()) {
+      const sides = options.cropMargins ?? { left: margin, right: margin, top: margin, bottom: margin };
+      const values = Object.values(sides);
+      if (values.some((value) => !Number.isFinite(value))) throw new Error('Crop margins must be finite numbers.');
+      if (values.some((value) => value < 0)) throw new Error('Crop margins must be zero or greater.');
+      const selected = options.cropPages?.trim() ? parsePageRanges(options.cropPages, pageCount).flat() : Array.from({ length: pageCount }, (_, index) => index + 1);
+      if (new Set(selected).size !== selected.length) throw new Error('Select each page only once.');
+      for (const number of selected) {
+        const page = source.getPage(number - 1);
         const box = page.getCropBox();
-        if (margin * 2 >= box.width || margin * 2 >= box.height) throw new Error('Crop margin is too large for this page.');
-        page.setCropBox(box.x + margin, box.y + margin, box.width - margin * 2, box.height - margin * 2);
+        if (sides.left + sides.right >= box.width || sides.top + sides.bottom >= box.height) throw new Error(`Crop margins are too large for page ${number}.`);
+        page.setCropBox(box.x + sides.left, box.y + sides.bottom, box.width - sides.left - sides.right, box.height - sides.top - sides.bottom);
       }
       return pdfResult(await source.save(), `${name}-cropped.pdf`);
     }
@@ -526,4 +574,5 @@ export async function runTool(tool: ToolId, files: File[], options: ToolOptions 
       return pdfResult(await source.save(), `${name}-${tool === 'sign' ? 'signed' : 'edited'}.pdf`);
     }
   }
+  throw new Error('This tool is not available.');
 }

@@ -5,6 +5,9 @@ export default defineConfig({
   optimizeDeps: {
     include: ['react', 'react-dom/client', 'react/jsx-dev-runtime'],
   },
+  worker: {
+    format: 'es',
+  },
   test: {
     environment: 'node',
   },

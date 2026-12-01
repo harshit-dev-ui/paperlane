@@ -6,6 +6,7 @@ import type { EditableWord, TextObjectEdit } from './pdf/existingTextProof';
 import { CategoryIcon } from './components/CategoryIcon';
 import { PdfThumbnail } from './components/PdfThumbnail';
 import { catalog, categories, type CatalogTool, type Category } from './ui/toolCatalog';
+import { toolInput } from './ui/toolInput';
 
 type FileInfo = { pages?: number; pageSizes?: { width: number; height: number }[]; error?: string };
 type DownloadResult = { url: string; filename: string; size: number; previewFile?: File };
@@ -25,10 +26,6 @@ function formatBytes(bytes: number): string {
   if (bytes < 1024) return `${bytes} B`;
   if (bytes < 1024 * 1024) return `${(bytes / 1024).toFixed(1)} KB`;
   return `${(bytes / (1024 * 1024)).toFixed(1)} MB`;
-}
-
-function isPdf(file: File): boolean {
-  return file.type === 'application/pdf' || file.name.toLowerCase().endsWith('.pdf');
 }
 
 function isImage(file: File): boolean {
@@ -133,6 +130,10 @@ function ToolWorkspace({ tool, onBack }: { tool: CatalogTool; onBack: () => void
   const [watermarkOpacity, setWatermarkOpacity] = useState(30);
   const [watermarkSettings, setWatermarkSettings] = useState<WatermarkSettings>({ font: 'helvetica', size: 48, rotation: -35, position: 'center', color: '#777777', pages: '' });
   const [cropMargin, setCropMargin] = useState(12);
+  const [cropDifferent, setCropDifferent] = useState(false);
+  const [cropMargins, setCropMargins] = useState({ top: 12, right: 12, bottom: 12, left: 12 });
+  const [cropPages, setCropPages] = useState('');
+  const [protectPassword, setProtectPassword] = useState('');
   const [annotations, setAnnotations] = useState<EditorMark[]>([]);
   const [movingMarkIndex, setMovingMarkIndex] = useState<number | null>(null);
   const [editorMode, setEditorMode] = useState<EditorMode>(tool.id === 'sign' ? 'signature' : 'text');
@@ -145,6 +146,7 @@ function ToolWorkspace({ tool, onBack }: { tool: CatalogTool; onBack: () => void
   const [wordChanges, setWordChanges] = useState<{ word: EditableWord; replacement: string }[]>([]);
   const [editorImage, setEditorImage] = useState('');
   const [editorPage, setEditorPage] = useState(1);
+  const [previewPage, setPreviewPage] = useState(1);
   const [draftPoints, setDraftPoints] = useState<{ x: number; y: number }[]>([]);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState('');
@@ -158,17 +160,18 @@ function ToolWorkspace({ tool, onBack }: { tool: CatalogTool; onBack: () => void
   const stageRef = useRef<HTMLDivElement>(null);
   const mountedRef = useRef(true);
   const ready = supportedTools.includes(tool.id as ToolId);
-  const imagesOnly = ['image-to-pdf', 'scan-to-pdf'].includes(tool.id);
+  const input = toolInput(tool);
+  const imagesOnly = input.isImage;
   const singleFile = !['merge', 'image-to-pdf', 'scan-to-pdf'].includes(tool.id);
   const pageCount = files.length > 0 ? fileInfo[0]?.pages : undefined;
   const pageSizes = files.length > 0 ? fileInfo[0]?.pageSizes : undefined;
   const hasInvalidFile = fileInfo.some((info) => Boolean(info.error));
-  const inspectionComplete = imagesOnly || (files.length > 0 && fileInfo.length === files.length);
+  const inspectionComplete = !input.isPdf || (files.length > 0 && fileInfo.length === files.length);
 
   useEffect(() => {
     let active = true;
     setFileInfo([]); setPageOrder([]); setRemovedPages([]); setRange(''); setResult(null); setError('');
-    if (!files.length || imagesOnly) return;
+    if (!files.length || !input.isPdf) return;
     Promise.all(files.map(async (file) => {
       try { const details = await inspectPdf(file); return { pages: details.pageCount, pageSizes: details.pageSizes }; }
       catch (cause) { return { error: cause instanceof Error ? cause.message : 'Could not read PDF' }; }
@@ -181,7 +184,7 @@ function ToolWorkspace({ tool, onBack }: { tool: CatalogTool; onBack: () => void
       }
     });
     return () => { active = false; };
-  }, [files, imagesOnly, tool.id]);
+  }, [files, input.isPdf, tool.id]);
 
   useEffect(() => { setAnnotations([]); setEditorPage(1); setNewFieldPage(1); setDraftPoints([]); setTextDraft(null); setWordDraft(null); setWordChanges([]); setMovingMarkIndex(null); setMovingFieldName(null); }, [files]);
   useEffect(() => { if (textDraft) inlineTextRef.current?.focus(); }, [textDraft?.page, textDraft?.x, textDraft?.y]);
@@ -223,10 +226,10 @@ function ToolWorkspace({ tool, onBack }: { tool: CatalogTool; onBack: () => void
   function addFiles(next: FileList | File[] | null) {
     if (!next || busy) return;
     const chosen = Array.from(next);
-    const valid = chosen.filter(imagesOnly ? isImage : isPdf);
-    if (valid.length !== chosen.length) setError(`Choose ${imagesOnly ? 'JPG or PNG images' : 'PDF files'} for this tool.`);
+    const valid = chosen.filter(input.matches);
+    if (valid.length !== chosen.length) setError(`Choose ${input.label} for this tool.`);
     else setError('');
-    if (valid.length) { setFiles((previous) => singleFile ? [valid[0]] : [...previous, ...valid]); setResult(null); }
+    if (valid.length) { setFiles((previous) => singleFile ? [valid[0]] : [...previous, ...valid]); setPreviewPage(1); setResult(null); }
     if (inputRef.current) inputRef.current.value = '';
     if (cameraRef.current) cameraRef.current.value = '';
   }
@@ -433,7 +436,8 @@ function ToolWorkspace({ tool, onBack }: { tool: CatalogTool; onBack: () => void
     (tool.id !== 'remove' || (removedPages.length > 0 && removedPages.length < (pageCount ?? 0))) &&
     (tool.id !== 'page-numbers' || (Number.isInteger(pageNumberStart) && pageNumberStart >= 1 && pageNumberStart <= 999999 && pageNumberSettings.size >= 8 && pageNumberSettings.size <= 72 && pageNumberSettings.margin >= 0 && pageNumberSettings.margin <= 200 && (!pageNumberSettings.pages.trim() || rangeIsValid(pageNumberSettings.pages, pageCount)))) &&
     (tool.id !== 'watermark' || (watermarkText.trim().length > 0 && watermarkOpacity >= 1 && watermarkOpacity <= 100 && watermarkSettings.size >= 8 && watermarkSettings.size <= 120 && watermarkSettings.rotation >= -180 && watermarkSettings.rotation <= 180 && (!watermarkSettings.pages.trim() || rangeIsValid(watermarkSettings.pages, pageCount)))) &&
-    (tool.id !== 'crop' || (Number.isFinite(cropMargin) && cropMargin >= 0 && cropMargin <= 200 && Boolean(pageSizes?.every(({ width, height }) => cropMargin * 2 < Math.min(width, height))))) &&
+    (tool.id !== 'crop' || (cropDifferent ? Object.values(cropMargins).every((margin) => Number.isFinite(margin) && margin >= 0 && margin <= 200) : Number.isFinite(cropMargin) && cropMargin >= 0 && cropMargin <= 200 && Boolean(pageSizes?.every(({ width, height }) => cropMargin * 2 < Math.min(width, height)))) && (!cropPages.trim() || rangeIsValid(cropPages, pageCount))) &&
+    (tool.id !== 'protect' || protectPassword.trim().length > 0) &&
     (tool.id !== 'forms' || (formsLoaded && (formFields.length > 0 || newFormFields.length > 0))) &&
     (tool.id !== 'sign' || annotations.length > 0) &&
     (tool.id !== 'edit' || (editorMode === 'replace' ? wordChanges.length > 0 : annotations.length > 0));
@@ -450,7 +454,8 @@ function ToolWorkspace({ tool, onBack }: { tool: CatalogTool; onBack: () => void
     if (tool.id === 'pdf-to-image') { options.imageFormat = imageFormat; options.imageWidth = imageWidth; options.imageQuality = imageQuality / 100; }
     if (tool.id === 'page-numbers') { options.pageNumberStart = pageNumberStart; options.pageNumberPosition = pageNumberPosition; options.pageNumberFont = pageNumberSettings.font; options.pageNumberSize = pageNumberSettings.size; options.pageNumberColor = pageNumberSettings.color; options.pageNumberMargin = pageNumberSettings.margin; options.pageNumberPages = pageNumberSettings.pages; options.pageNumberPrefix = pageNumberSettings.prefix; options.pageNumberSuffix = pageNumberSettings.suffix; }
     if (tool.id === 'watermark') { options.watermarkText = watermarkText.trim(); options.watermarkOpacity = watermarkOpacity / 100; options.watermarkFont = watermarkSettings.font; options.watermarkSize = watermarkSettings.size; options.watermarkRotation = watermarkSettings.rotation; options.watermarkPosition = watermarkSettings.position; options.watermarkColor = watermarkSettings.color; options.watermarkPages = watermarkSettings.pages; }
-    if (tool.id === 'crop') options.cropMargin = cropMargin;
+    if (tool.id === 'crop') { options.cropMargin = cropMargin; if (cropDifferent) options.cropMargins = cropMargins; options.cropPages = cropPages; }
+    if (tool.id === 'protect') options.protectPassword = protectPassword;
     if (tool.id === 'forms') options.formValues = formValues;
     if (tool.id === 'forms' && newFormFields.length) options.newFormFields = newFormFields;
     if (tool.id === 'edit' || tool.id === 'sign') options.annotations = tool.id === 'edit' && editorMode === 'replace' ? [] : annotations;
@@ -458,30 +463,44 @@ function ToolWorkspace({ tool, onBack }: { tool: CatalogTool; onBack: () => void
     try {
       const output = await runTool(tool.id as ToolId, files, options);
       if (!mountedRef.current) return;
-      setResult({ url: URL.createObjectURL(output.blob), filename: output.filename, size: output.blob.size, previewFile: output.mimeType === 'application/pdf' ? new File([output.blob], output.filename, { type: output.mimeType }) : undefined });
+      setResult({ url: URL.createObjectURL(output.blob), filename: output.filename, size: output.blob.size, previewFile: output.mimeType === 'application/pdf' && tool.id !== 'protect' ? new File([output.blob], output.filename, { type: output.mimeType }) : undefined });
     } catch (cause) {
       if (mountedRef.current) setError(cause instanceof Error ? cause.message : 'This operation could not finish. Please try another file.');
     } finally { if (mountedRef.current) setBusy(false); }
   }
 
-  return <main className="workspace-main container">
+  const cropControls = tool.id === 'crop' ? <div className="option-block settings-editor crop-extra">
+    <label className="crop-mode"><input type="checkbox" checked={cropDifferent} onChange={(event) => { setCropDifferent(event.target.checked); setResult(null); }} /> Use different margins for each side</label>
+    {cropDifferent && <div className="crop-grid">{(['top', 'right', 'bottom', 'left'] as const).map((side) => <label key={side} htmlFor={`crop-${side}`}>{side[0].toUpperCase() + side.slice(1)}<input id={`crop-${side}`} type="number" min="0" max="200" value={cropMargins[side]} onChange={(event) => { setCropMargins((current) => ({ ...current, [side]: Number(event.target.value) })); setResult(null); }} /></label>)}</div>}
+    <label htmlFor="crop-pages">Pages to crop</label><input id="crop-pages" type="text" placeholder={pageCount ? `All ${pageCount} pages` : 'All pages'} value={cropPages} onChange={(event) => { setCropPages(event.target.value); setResult(null); }} aria-invalid={Boolean(cropPages) && !rangeIsValid(cropPages, pageCount)} />
+    <p>Leave page selection empty for all pages. Cropping hides content outside the visible area; it does not remove that content from the file.</p>
+  </div> : null;
+
+  return <main className={`workspace-main ${files.length ? 'workspace-active' : 'workspace-intake'}`}>
     <div className="workspace-toolbar"><button className="back-link" onClick={onBack}>All tools</button><span className="workspace-divider" aria-hidden="true">/</span><h1>{tool.title}</h1><span className="workspace-privacy"><LockKeyhole size={16} aria-hidden="true" /> Files stay on your device</span></div>
     <p className="workspace-description">{tool.description}</p>
     {!ready ? <section className="planned-panel"><div className="planned-icon"><CircleHelp size={32} /></div><h2>On the roadmap</h2><p>We're building this tool for local browser processing. It will appear here only after its output and limits have been verified.</p><button className="primary-button" onClick={onBack}>Back to all tools</button></section> :
       <div className="workspace-layout"><section className="work-card" aria-labelledby="files-heading">
-        <div className="panel-heading"><div><span className="step-label">STEP 1</span><h2 id="files-heading">{files.length ? 'Selected files' : `Add your ${imagesOnly ? 'images' : 'PDF files'}`}</h2></div>{files.length > 0 && <button className="quiet-button" disabled={busy} onClick={() => { setFiles([]); setResult(null); setError(''); }}>Clear all</button>}</div>
-        <input ref={inputRef} className="sr-only" type="file" disabled={busy} accept={imagesOnly ? 'image/jpeg,image/png,.jpg,.jpeg,.png' : 'application/pdf,.pdf'} multiple={!singleFile} onChange={(event) => addFiles(event.target.files)} aria-label={`Choose ${imagesOnly ? 'JPG or PNG images' : 'PDF files'}`} />
+        <div className="panel-heading"><div><span className="step-label">STEP 1</span><h2 id="files-heading">{files.length ? 'Selected files' : `Add your ${input.label}`}</h2></div>{files.length > 0 && <button className="quiet-button" disabled={busy} onClick={() => { setFiles([]); setResult(null); setError(''); setProtectPassword(''); }}>Clear all</button>}</div>
+        <input ref={inputRef} className="sr-only" type="file" disabled={busy} accept={input.accept} multiple={!singleFile} onChange={(event) => addFiles(event.target.files)} aria-label={`Choose ${input.label}`} />
         {tool.id === 'scan-to-pdf' && <input ref={cameraRef} className="sr-only" type="file" accept="image/jpeg,image/png" capture="environment" disabled={busy} onChange={(event) => addFiles(event.target.files)} aria-label="Capture a page" />}
         {tool.id === 'edit' && <input ref={editorImageRef} className="sr-only" type="file" accept="image/jpeg,image/png" onChange={(event) => importEditorImage(event.target.files?.[0])} aria-label="Choose image to add" />}
         {files.length === 0 && <div className={`dropzone ${isDragging ? 'dragging' : ''}`} onDragOver={(event) => { event.preventDefault(); setIsDragging(true); }} onDragLeave={(event) => { if (!event.currentTarget.contains(event.relatedTarget as Node)) setIsDragging(false); }} onDrop={(event) => { event.preventDefault(); setIsDragging(false); addFiles(event.dataTransfer.files); }}>
-          <span className="upload-icon"><UploadCloud size={29} /></span><strong>Drop {imagesOnly ? 'images' : 'PDFs'} here</strong><span>or choose files from your device</span>
+          <span className="upload-icon"><UploadCloud size={29} /></span><strong>Drop {input.shortLabel} here</strong><span>or choose files from your device</span>
           <button className="secondary-button" disabled={busy} onClick={() => inputRef.current?.click()}><FilePlus2 size={17} /> Choose files</button>
         </div>}
+        {files.length === 0 && error && <div className="error-banner" role="alert">{error}</div>}
         {files.length > 0 && <p className="selection-count" role="status">{files.length} {files.length === 1 ? 'file' : 'files'} selected</p>}
         {files.length > 0 && <div className="file-list" aria-label="Selected files">{files.map((file, index) => <div className="file-row" key={`${file.name}-${file.lastModified}-${index}`}><span className="file-badge">{imagesOnly ? <ImageThumbnail file={file} /> : <FileText size={21} />}</span><div className="file-detail"><strong title={file.name}>{file.name}</strong><span>{formatBytes(file.size)}{fileInfo[index]?.pages ? ` · ${fileInfo[index].pages} pages` : ''}</span>{fileInfo[index]?.error && <span className="inline-error">{fileInfo[index].error}</span>}</div>{!singleFile && <div className="file-actions"><button onClick={() => moveFile(index, -1)} disabled={busy || index === 0} aria-label={`Move ${file.name} up`}>Up</button><button onClick={() => moveFile(index, 1)} disabled={busy || index === files.length - 1} aria-label={`Move ${file.name} down`}>Down</button></div>}<button className="icon-button" disabled={busy} onClick={() => setFiles(files.filter((_, item) => item !== index))} aria-label={`Remove ${file.name}`}><X size={17} /></button></div>)}</div>}
-        {files.length > 0 && <div className={`compact-upload ${isDragging ? 'dragging' : ''}`} onDragOver={(event) => { event.preventDefault(); setIsDragging(true); }} onDragLeave={(event) => { if (!event.currentTarget.contains(event.relatedTarget as Node)) setIsDragging(false); }} onDrop={(event) => { event.preventDefault(); setIsDragging(false); addFiles(event.dataTransfer.files); }}><button className="add-more" disabled={busy} onClick={() => inputRef.current?.click()}><FilePlus2 size={17} /> {singleFile ? 'Replace file' : 'Add more files'}</button><span>or drop {imagesOnly ? 'images' : 'PDFs'} here</span></div>}
+        {files.length > 0 && <div className={`compact-upload ${isDragging ? 'dragging' : ''}`} onDragOver={(event) => { event.preventDefault(); setIsDragging(true); }} onDragLeave={(event) => { if (!event.currentTarget.contains(event.relatedTarget as Node)) setIsDragging(false); }} onDrop={(event) => { event.preventDefault(); setIsDragging(false); addFiles(event.dataTransfer.files); }}><button className="add-more" disabled={busy} onClick={() => inputRef.current?.click()}><FilePlus2 size={17} /> {singleFile ? 'Replace file' : 'Add more files'}</button><span>or drop {input.shortLabel} here</span></div>}
         {tool.id === 'scan-to-pdf' && <button className="secondary-button camera-button" disabled={busy} onClick={() => cameraRef.current?.click()}>Capture with camera</button>}
-        {files[0] && pageCount && !imagesOnly && !['organize', 'remove', 'edit', 'sign', 'forms'].includes(tool.id) && <div className="preview-strip"><span className="mini-heading">SOURCE PREVIEW</span><PdfThumbnail file={files[0]} pageNumber={1} width={118} /><span>Page 1 of {pageCount}</span></div>}
+        {files.length > 0 && !['edit', 'sign', 'forms'].includes(tool.id) && <div className="document-viewer" aria-label="Document preview">
+          <div className="document-viewer-heading"><div><span className="mini-heading">DOCUMENT PREVIEW</span><strong>{singleFile ? files[0].name : `${files.length} files in output order`}</strong></div>{singleFile && !imagesOnly && pageCount && <div className="preview-page-controls"><button type="button" disabled={previewPage <= 1} onClick={() => setPreviewPage((page) => page - 1)}>Previous</button><span>Page {previewPage} of {pageCount}</span><button type="button" disabled={previewPage >= pageCount} onClick={() => setPreviewPage((page) => page + 1)}>Next</button></div>}</div>
+          {imagesOnly ? <div className="document-grid">{files.map((file, index) => <figure className="document-sheet image-sheet" key={`${file.name}-${index}`}><ImageThumbnail file={file} /><figcaption>Page {index + 1} · {file.name}</figcaption></figure>)}</div>
+            : !input.isPdf ? <div className="source-preview"><FileText size={34} aria-hidden="true" /><strong>{files[0].name}</strong><p>Source preview is unavailable for this format. Review the generated PDF before using it.</p></div>
+            : singleFile ? <div className="document-stage">{pageCount ? <PdfThumbnail file={files[0]} pageNumber={Math.min(previewPage, pageCount)} width={520} /> : <p>Preparing page preview…</p>}</div>
+              : <div className="document-grid">{files.map((file, index) => <figure className="document-sheet" key={`${file.name}-${index}`}><PdfThumbnail file={file} pageNumber={1} width={220} /><figcaption>{index + 1}. {file.name}{fileInfo[index]?.pages && <span className="document-page-count">Page 1 of {fileInfo[index].pages}</span>}</figcaption></figure>)}</div>}
+        </div>}
         {['edit', 'sign'].includes(tool.id) && files[0] && pageSizes?.[editorPage - 1] && (
           <div className="editor-workbench">
             <div className="editor-page-nav">
@@ -580,13 +599,13 @@ function ToolWorkspace({ tool, onBack }: { tool: CatalogTool; onBack: () => void
           </div>
           <p className="editor-hint">Enter a new field name, then click where the field should appear. Use the page buttons to place fields on other pages.</p>
         </div>}      </section>
-      <aside className="options-card" aria-labelledby="options-heading"><div className="panel-heading"><div><span className="step-label">STEP 2</span><h2 id="options-heading">Choose your settings</h2></div></div><fieldset className="options-fieldset" disabled={busy}><ToolOptionsPanel tool={tool} pageCount={pageCount} file={files[0]} range={range} setRange={(value) => { setRange(value); setResult(null); }} pageOrder={pageOrder} movePage={movePage} removedPages={removedPages} toggleRemoved={toggleRemoved} rotation={rotation} setRotation={(value) => { setRotation(value); setResult(null); }} imageFormat={imageFormat} setImageFormat={(value) => { setImageFormat(value); setResult(null); }} imageWidth={imageWidth} setImageWidth={(value) => { setImageWidth(value); setResult(null); }} imageQuality={imageQuality} setImageQuality={(value) => { setImageQuality(value); setResult(null); }} imagePdfSettings={imagePdfSettings} setImagePdfSettings={(value) => { setImagePdfSettings(value); setResult(null); }} pageNumberStart={pageNumberStart} setPageNumberStart={(value) => { setPageNumberStart(value); setResult(null); }} pageNumberPosition={pageNumberPosition} setPageNumberPosition={(value) => { setPageNumberPosition(value); setResult(null); }} pageNumberSettings={pageNumberSettings} setPageNumberSettings={(value) => { setPageNumberSettings(value); setResult(null); }} watermarkText={watermarkText} setWatermarkText={(value) => { setWatermarkText(value); setResult(null); }} watermarkOpacity={watermarkOpacity} setWatermarkOpacity={(value) => { setWatermarkOpacity(value); setResult(null); }} watermarkSettings={watermarkSettings} setWatermarkSettings={(value) => { setWatermarkSettings(value); setResult(null); }} cropMargin={cropMargin} setCropMargin={(value) => { setCropMargin(value); setResult(null); }} formFields={formFields} formValues={formValues} formsLoaded={formsLoaded} setFormValue={(name, value) => { setFormValues((current) => ({ ...current, [name]: value })); setResult(null); }} newFormFields={newFormFields} newFieldName={newFieldName} setNewFieldName={setNewFieldName} newFieldPage={newFieldPage} setNewFieldPage={setNewFieldPage} addFormField={addFormField} movingFieldName={movingFieldName} moveFormField={(name) => { const field = newFormFields.find((item) => item.name === name); if (field) setNewFieldPage(field.page); setMovingFieldName(name); }} removeFormField={(name) => { setNewFormFields((current) => current.filter((field) => field.name !== name)); setResult(null); }} annotations={annotations} editorMode={editorMode} setEditorMode={setEditorMode} editorText={editorText} setEditorText={setEditorText} chooseEditorImage={() => editorImageRef.current?.click()} editorImageReady={Boolean(editorImage)} undoEditorMark={() => { setAnnotations((current) => current.slice(0, -1)); setResult(null); }} movingMarkIndex={movingMarkIndex} moveEditorMark={(index) => { setEditorPage(annotations[index].page); setMovingMarkIndex(index); }} /></fieldset>
+      {files.length > 0 && <aside className="options-card" aria-labelledby="options-heading"><div className="panel-heading"><div><span className="step-label">STEP 2</span><h2 id="options-heading">Choose your settings</h2></div></div><fieldset className="options-fieldset" disabled={busy}><ToolOptionsPanel tool={tool} pageCount={pageCount} file={files[0]} range={range} setRange={(value) => { setRange(value); setResult(null); }} pageOrder={pageOrder} movePage={movePage} removedPages={removedPages} toggleRemoved={toggleRemoved} rotation={rotation} setRotation={(value) => { setRotation(value); setResult(null); }} imageFormat={imageFormat} setImageFormat={(value) => { setImageFormat(value); setResult(null); }} imageWidth={imageWidth} setImageWidth={(value) => { setImageWidth(value); setResult(null); }} imageQuality={imageQuality} setImageQuality={(value) => { setImageQuality(value); setResult(null); }} imagePdfSettings={imagePdfSettings} setImagePdfSettings={(value) => { setImagePdfSettings(value); setResult(null); }} pageNumberStart={pageNumberStart} setPageNumberStart={(value) => { setPageNumberStart(value); setResult(null); }} pageNumberPosition={pageNumberPosition} setPageNumberPosition={(value) => { setPageNumberPosition(value); setResult(null); }} pageNumberSettings={pageNumberSettings} setPageNumberSettings={(value) => { setPageNumberSettings(value); setResult(null); }} watermarkText={watermarkText} setWatermarkText={(value) => { setWatermarkText(value); setResult(null); }} watermarkOpacity={watermarkOpacity} setWatermarkOpacity={(value) => { setWatermarkOpacity(value); setResult(null); }} watermarkSettings={watermarkSettings} setWatermarkSettings={(value) => { setWatermarkSettings(value); setResult(null); }} cropMargin={cropMargin} setCropMargin={(value) => { setCropMargin(value); setResult(null); }} formFields={formFields} formValues={formValues} formsLoaded={formsLoaded} setFormValue={(name, value) => { setFormValues((current) => ({ ...current, [name]: value })); setResult(null); }} newFormFields={newFormFields} newFieldName={newFieldName} setNewFieldName={setNewFieldName} newFieldPage={newFieldPage} setNewFieldPage={setNewFieldPage} addFormField={addFormField} movingFieldName={movingFieldName} moveFormField={(name) => { const field = newFormFields.find((item) => item.name === name); if (field) setNewFieldPage(field.page); setMovingFieldName(name); }} removeFormField={(name) => { setNewFormFields((current) => current.filter((field) => field.name !== name)); setResult(null); }} annotations={annotations} editorMode={editorMode} setEditorMode={setEditorMode} editorText={editorText} setEditorText={setEditorText} chooseEditorImage={() => editorImageRef.current?.click()} editorImageReady={Boolean(editorImage)} undoEditorMark={() => { setAnnotations((current) => current.slice(0, -1)); setResult(null); }} movingMarkIndex={movingMarkIndex} moveEditorMark={(index) => { setEditorPage(annotations[index].page); setMovingMarkIndex(index); }} />{cropControls}{tool.id === 'protect' && <div className="option-block"><label htmlFor="protect-password">Password</label><input id="protect-password" type="password" autoComplete="new-password" value={protectPassword} onChange={(event) => { setProtectPassword(event.target.value); setResult(null); }} /><p>The password is used only in this browser. Keep a copy; it cannot be recovered.</p></div>}</fieldset>
         {error && <div className="error-banner" role="alert">{error}</div>}
         <button className="primary-button process-button" disabled={!canRun} onClick={process}>{busy ? 'Processing locally…' : `Process ${tool.title}`}</button>
         {!canRun && !busy && files.length > 0 && !error && <p className="action-hint">{tool.id === 'merge' && files.length < 2 ? 'Add at least two PDFs to merge.' : ['split', 'extract', 'pdf-to-image'].includes(tool.id) && !rangeIsValid(range, pageCount) ? 'Enter valid page ranges first.' : tool.id === 'remove' ? 'Choose pages to remove, keeping at least one.' : hasInvalidFile ? 'Choose a readable PDF.' : 'Preparing your file…'}</p>}
         {result && <div className="result-panel" role="status"><span className="result-check"><Check size={19} /></span><div><strong>Your file is ready</strong><span>{result.filename} · {formatBytes(result.size)}{tool.id === 'compress' && files[0] ? ` · ${formatBytes(files[0].size - result.size)} smaller (${Math.round((1 - result.size / files[0].size) * 100)}%)` : ''}</span></div><a className="download-button" href={result.url} download={result.filename}><Download size={17} /> Download</a>{result.previewFile && <div className="result-preview"><span>RESULT PREVIEW</span><PdfThumbnail file={result.previewFile} width={118} pageNumber={1} /></div>}</div>}
         <p className="local-note"><ShieldCheck size={16} /> Processing happens in this browser. Your files are not uploaded.</p>
-      </aside></div>}
+      </aside>}</div>}
   </main>;
 }
 
@@ -687,6 +706,11 @@ function ToolOptionsPanel({ tool, pageCount, file, range, setRange, pageOrder, m
   </div>;
   if ((tool.id === 'organize' || tool.id === 'remove') && pageCount && file) return <div className="option-block"><span className="field-label">{tool.id === 'remove' ? 'Select pages to remove' : 'Arrange pages'}</span><p>{tool.id === 'remove' ? 'Select a page to mark it for removal. Keep at least one page.' : 'Use the controls to change page order.'}</p><div className="page-board">{(tool.id === 'organize' ? pageOrder : Array.from({ length: pageCount }, (_, index) => index + 1)).map((page, index) => <div key={page} className={`page-tile ${removedPages.includes(page) && tool.id === 'remove' ? 'marked' : ''}`}><PdfThumbnail file={file} pageNumber={page} width={100} /><span>Page {page}</span>{tool.id === 'remove' ? <button className="page-action" onClick={() => toggleRemoved(page)} aria-pressed={removedPages.includes(page)}>{removedPages.includes(page) ? 'Keep page' : 'Remove page'}</button> : <div className="page-controls"><button onClick={() => movePage(index, -1)} disabled={index === 0} aria-label={`Move page ${page} earlier`}>Earlier</button><button onClick={() => movePage(index, 1)} disabled={index === pageOrder.length - 1} aria-label={`Move page ${page} later`}>Later</button></div>}</div>)}</div></div>;
   if (tool.id === 'merge') return <div className="simple-options"><span className="simple-icon"><FileText size={23} /></span><strong>Arrange your files</strong><p>Use the Up and Down controls beside each PDF to set their order in the final document.</p></div>;
+  if (tool.id === 'html-to-pdf') return <div className="simple-options"><span className="simple-icon"><FileText size={23} /></span><strong>Local HTML only</strong><p>Scripts, external assets, and custom styles are removed. The result is image-based, so its text is not selectable. Review the generated PDF before sharing.</p></div>;
+  if (['word-to-pdf', 'powerpoint-to-pdf', 'excel-to-pdf'].includes(tool.id)) return <div className="simple-options"><span className="simple-icon"><FileText size={23} /></span><strong>Text-first conversion</strong><p>This keeps document text and its order. Images, charts, formulas, and original formatting are not reproduced. Review the PDF before sharing.</p></div>;
+  if (['pdf-to-word', 'pdf-to-powerpoint', 'pdf-to-excel'].includes(tool.id)) return <div className="simple-options"><span className="simple-icon"><FileText size={23} /></span><strong>Editable text export</strong><p>Selectable text is extracted into an editable file. Page layout, images, and tables are not preserved. Scanned PDFs need OCR and cannot be converted here.</p></div>;
+  if (tool.id === 'pdf-to-pdfa') return <div className="simple-options"><span className="simple-icon"><FileText size={23} /></span><strong>PDF/A-2b output</strong><p>Creates an archival PDF with an embedded color profile. Complex files may need independent conformance review before long-term storage.</p></div>;
+  if (tool.id === 'protect') return <div className="simple-options"><span className="simple-icon"><LockKeyhole size={23} /></span><strong>Add a password</strong><p>The result uses AES-256 encryption. Save your password before downloading.</p></div>;
   if (tool.id === 'image-to-pdf' || tool.id === 'scan-to-pdf') return <div className="option-block settings-editor">
     <div className="settings-group"><h3>PDF page layout</h3><label htmlFor="image-pdf-size">Page size</label><select id="image-pdf-size" value={imagePdfSettings.pageSize} onChange={(event) => setImagePdfSettings({ ...imagePdfSettings, pageSize: event.target.value as ImagePdfSettings['pageSize'] })}><option value="original">Match each image</option><option value="a4">A4</option><option value="letter">US Letter</option></select>
     <label htmlFor="image-pdf-orientation">Orientation</label><select id="image-pdf-orientation" value={imagePdfSettings.orientation} onChange={(event) => setImagePdfSettings({ ...imagePdfSettings, orientation: event.target.value as ImagePdfSettings['orientation'] })}><option value="auto">Match each image</option><option value="portrait">Portrait</option><option value="landscape">Landscape</option></select>
@@ -704,7 +728,7 @@ export default function App() {
   function openTool(id: string) { window.location.hash = `/tool/${encodeURIComponent(id)}`; window.scrollTo(0, 0); }
   function backToTools() { window.location.hash = ''; window.scrollTo(0, 0); }
 
-  return <div className="site-shell"><a className="skip-link" href="#main-content">Skip to main content</a><header className="site-header"><div className="container header-inner"><button className="brand-button" onClick={backToTools}><Logo /></button><nav aria-label="Primary"><button onClick={backToTools}>All tools</button><a href={tool ? '#/' : '#tools'} onClick={() => { if (tool) backToTools(); }}>Explore tools</a></nav><span className="header-private"><ShieldCheck size={17} aria-hidden="true" /> Browser-only</span></div></header><div id="main-content">{tool ? <ToolWorkspace key={tool.id} tool={tool} onBack={backToTools} /> : <Landing onOpen={openTool} />}</div><footer className="site-footer"><div className="container footer-inner"><Logo /><p>Made for documents that stay yours.</p><span>Local PDF tools · Phase 2</span></div></footer></div>;
+  return <div className={`site-shell ${tool ? 'tool-shell' : ''}`}><a className="skip-link" href="#main-content">Skip to main content</a>{!tool && <header className="site-header"><div className="container header-inner"><button className="brand-button" onClick={backToTools}><Logo /></button><nav aria-label="Primary"><button onClick={backToTools}>All tools</button><a href="#tools">Explore tools</a></nav><span className="header-private"><ShieldCheck size={17} aria-hidden="true" /> Browser-only</span></div></header>}<div id="main-content">{tool ? <ToolWorkspace key={tool.id} tool={tool} onBack={backToTools} /> : <Landing onOpen={openTool} />}</div>{!tool && <footer className="site-footer"><div className="container footer-inner"><Logo /><p>Made for documents that stay yours.</p><span>Local PDF tools · Phase 2</span></div></footer>}</div>;
 }
 
 

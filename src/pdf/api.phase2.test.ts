@@ -93,6 +93,28 @@ describe('Phase 2 local PDF tools', () => {
     ]);
   });
 
+  it('uses separate crop margins only on selected pages', async () => {
+    const result = await runTool('crop', [await samplePdf()], {
+      cropMargins: { left: 10, right: 20, top: 30, bottom: 40 }, cropPages: '2',
+    });
+    const pdf = await PDFDocument.load(await result.blob.arrayBuffer());
+    expect(pdf.getPages().map((page) => page.getCropBox())).toEqual([
+      { x: 0, y: 0, width: 400, height: 600 },
+      { x: 10, y: 40, width: 370, height: 530 },
+    ]);
+    expect(await pageText(await result.blob.arrayBuffer(), 1)).toContain('Original 1');
+    expect(await pageText(await result.blob.arrayBuffer(), 2)).toContain('Original 2');
+  });
+
+  it('rejects invalid crop sides and page selections', async () => {
+    const file = await samplePdf();
+    await expect(runTool('crop', [file], { cropMargins: { left: 200, right: 200, top: 0, bottom: 0 } })).rejects.toThrow(/too large/i);
+    await expect(runTool('crop', [file], { cropMargins: { left: Number.NaN, right: 0, top: 0, bottom: 0 } })).rejects.toThrow(/finite/i);
+    await expect(runTool('crop', [file], { cropMargins: { left: -1, right: 0, top: 0, bottom: 0 } })).rejects.toThrow(/zero or greater/i);
+    await expect(runTool('crop', [file], { cropPages: '1,1' })).rejects.toThrow(/only once/i);
+    await expect(runTool('crop', [file], { cropPages: '3' })).rejects.toThrow(/outside this document/i);
+  });
+
   it('fills existing text form fields and preserves values on reopen', async () => {
     const pdf = await PDFDocument.create();
     const page = pdf.addPage([400, 600]);

@@ -2,7 +2,7 @@
 
 For each task, use the project's actual focused test command and build command once the frontend stack exists. A task is complete only after its output file is inspected or reopened, not just after the UI renders.
 
-- [ ] **1. App shell and tool registry** — Acceptance: tool categories and all 30 named entries render, search/filter works, unavailable tools are clearly marked, keyboard navigation works. Verify: component test plus desktop/mobile manual check. Depends on: none. Likely files: `src/app/*`, `src/tools/registry.ts`, `src/styles/*`. Size: M.
+- [ ] **1. App shell and tool registry** — Acceptance: the 25 scoped tools render, search/filter works, and keyboard navigation works. Verify: component test plus desktop/mobile check.
 - [ ] **2. Local file workflow** — Acceptance: drag/drop and picker validate type/size, reset clears data, processing never uploads file bytes, result downloads. Verify: unit tests for validation; network inspection and offline check. Depends on: 1. Likely files: `src/components/FileInput*`, `src/lib/files*`, `src/lib/download*`. Size: M.
 - [ ] **3. PDF preview** — Acceptance: page count and thumbnails match fixtures; loading and malformed-file errors are actionable; rendering does not freeze the UI. Verify: browser fixture with multi-page and malformed PDFs. Depends on: 2. Likely files: `src/components/PdfPreview*`, `src/lib/pdf-render*`. Size: M.
 - [ ] **4. Merge PDF** — Acceptance: two or more inputs produce one PDF in selected order; output reopens with the expected pages. Verify: processor unit test and browser download test. Depends on: 2–3. Likely files: `src/tools/merge/*`, `src/lib/pdf-write*`. Size: M.
@@ -21,14 +21,12 @@ Checkpoint: run the full suite and build; process a private fixture with network
 Checkpoint: full suite, build, and visual output review across desktop and mobile.
 
 - [ ] **12. Compression** — Acceptance: report size change and any loss of searchability; never claim savings when output grew. Verify: image-heavy and text-heavy fixtures. Depends on: 4. Likely files: `src/tools/compress/*`. Size: M.
-- [ ] **13. OCR** — Acceptance: scanned fixture gains searchable text with documented language/accuracy limits. Verify: extracted text and resource-use fixtures. Depends on: 3. Likely files: `src/tools/ocr/*`. Size: M.
-- [ ] **14. Repair, protect, unlock, redact** — Acceptance: each tool passes separate corruption/crypto/content-removal fixtures; no visual-only redaction is accepted. Verify: independent PDF reader and extraction checks. Depends on: 4. Likely files: one `src/tools/<tool>/*` module per tool. Size: M per tool.
-- [ ] **15. Compare PDF** — Acceptance: page count changes and visual/text differences are reported without false equality. Verify: identical, reordered, and altered-page fixtures. Depends on: 3. Likely files: `src/tools/compare/*`. Size: M.
+- [ ] **13. Protect PDF** — Acceptance: the output requires the chosen password and opens with it. Verify: independent encryption inspection and browser download test.
 - [ ] **16. HTML to PDF** — Acceptance: local HTML input becomes a PDF with disclosed rendering limits. Verify: structured fixtures. Depends on: 3–4. Likely files: `src/tools/html-to-pdf/*`. Size: M.
 - [ ] **17. Office and PDF/A converters** — Acceptance: Word/PowerPoint/Excel import/export and PDF/A output are enabled only after formatting, editability, and conformance fixtures pass. Verify: independent validators and representative documents. Depends on: 3–4. Likely files: one `src/tools/<converter>/*` module per converter. Size: M per converter.
 
 Checkpoint: test all advanced processors on supported devices; record limits and failures.
 
-- [ ] **18. Reusable workflows** — Acceptance: users can chain supported tools, review step order and options, run locally, and download the final output; unsupported combinations are blocked clearly. Verify: two-step workflow fixture and offline network inspection. Depends on: completed processors. Likely files: `src/workflows/*`. Size: M.
-- [ ] **19. Catalog audit** — Acceptance: all 30 tools and workflows have a tested working flow or an explicit browser-only constraint message; no dummy downloads. Verify: catalog matrix review against `SPEC.md`. Depends on: 1–18. Likely files: `src/tools/registry.ts`, `docs/feature-status.md`. Size: M.
+- [ ] **18. Deepen existing tools** — Acceptance: visual controls and generated output agree; options remain reachable on mobile.
+- [ ] **19. Catalog audit** — Acceptance: all 25 scoped tools have a tested working flow and honest fidelity limits. Verify: catalog matrix against `SPEC.md`.
 - [ ] **20. Final quality gate** — Acceptance: keyboard/mobile/browser/offline checks pass, no file contents appear in network requests, generated files reopen, and known limits are visible. Verify: full suite, build, browser checks, and independent PDF-reader check. Depends on: 19. Likely files: tests and targeted fixes. Size: M.

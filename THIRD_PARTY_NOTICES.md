@@ -43,3 +43,5 @@ SOFTWARE.
 
 - `@embedpdf/pdfium` is used for the limited local existing-text editor and is distributed under MIT. Its package includes PDFium WebAssembly; see the package distribution for bundled third-party notices.
 - `@fontsource/barlow` and `@fontsource/source-sans-3` are self-hosted under SIL Open Font License 1.1. Their license files are included in their package distributions.
+- `@arshad-shah/qpdf-wasm` provides local PDF password encryption and is MIT licensed. Its qpdf engine is distributed in the package.
+- `@wasmedia/wghostscript` provides browser-only PDF/A conversion. Its JavaScript and the static `public/ghostscript` WASM assets are **AGPL-3.0-or-later**. Deploying this combined application requires meeting the AGPL source-availability terms or obtaining a commercial Ghostscript license. Upstream source: https://gitlab.com/wasmedia/wghostscript.
