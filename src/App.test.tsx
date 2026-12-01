@@ -21,6 +21,7 @@ vi.mock('./pdf/api', () => ({
 
 beforeEach(() => {
   window.PointerEvent = window.MouseEvent as unknown as typeof PointerEvent;
+  window.history.replaceState({}, '', '/');
   window.location.hash = '';
   window.scrollTo = vi.fn();
   URL.createObjectURL = vi.fn(() => 'blob:preview');
@@ -809,5 +810,8 @@ describe('PDF workspace controls', () => {
     }
     await user.click(within(allRegion).getByRole('button', { name: 'Compress PDF' }));
     expect(await screen.findByRole('heading', { name: 'Compress PDF', level: 1 })).toBeTruthy();
+    expect(window.location.pathname).toBe('/tool/compress');
+    expect(document.title).toContain('Compress PDF');
+    expect(document.querySelector('meta[name="description"]')?.getAttribute('content')).toContain('lossless compression');
   });
 });

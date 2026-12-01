@@ -12,7 +12,9 @@ async function filesUnder(folder) {
   return nested.flat();
 }
 
-const assets = (await filesUnder(root)).filter((name) => name !== 'sw.js');
+const assets = (await filesUnder(root)).filter(
+  (name) => name !== 'sw.js' && name !== 'robots.txt' && name !== 'sitemap.xml' && !name.startsWith('tool/'),
+);
 const version = createHash('sha256').update(assets.join('\n')).digest('hex').slice(0, 12);
 const source = `const CACHE = 'paperlane-${version}';
 const ASSETS = ${JSON.stringify(assets)};
@@ -34,7 +36,12 @@ self.addEventListener('fetch', (event) => {
   event.respondWith((async () => {
     const cache = await caches.open(CACHE);
     const cached = await cache.match(event.request);
-    return cached || fetch(event.request);
+    if (cached) return cached;
+    if (event.request.mode === 'navigate') {
+      const shell = await cache.match(new URL('index.html', self.registration.scope));
+      if (shell) return shell;
+    }
+    return fetch(event.request);
   })());
 });
 `;
