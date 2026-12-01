@@ -309,6 +309,16 @@ button{touch-action:manipulation}
 .settings-group label:not(:first-of-type){margin-top:16px}
 .settings-group input{min-width:0;min-height:44px;color:var(--ink)}
 .settings-group p{margin:12px 0 0;line-height:1.5}
+.options-fieldset{padding-right:5px;scrollbar-gutter:stable}
+.settings-editor{gap:0}
+.settings-group{padding:0 0 22px;margin:0 0 22px;border:0;border-bottom:1px solid #d9cbd3;border-radius:0;background:transparent}
+.settings-group:last-child{padding-bottom:0;margin-bottom:0;border-bottom:0}
+.settings-group h3{margin:0 0 15px;font-size:17px}
+.settings-group label:not(:first-of-type){margin-top:18px}
+.settings-group input,.settings-group select{box-sizing:border-box;max-width:100%}
+.settings-group .segmented{margin-bottom:0}
+.settings-group .field-label{margin-top:0}
+.settings-group p{font-size:13px;margin-top:9px}
 .segmented button{background:#fcf5e9;color:#554454}
 .segmented button.active{background:#e6d9e2;color:#633950}
 .simple-options{background:#eee5e6;border-color:#d9cbd3}
@@ -335,7 +345,7 @@ button{touch-action:manipulation}
   .filter-chip.active{background:var(--aubergine)}
   .workspace-layout{grid-template-columns:1fr}
   .options-card{position:static;max-height:none}
-  .options-fieldset{overflow:visible}
+  .options-fieldset{overflow:visible;padding-right:0;scrollbar-gutter:auto}
 }
 @media(max-width:670px){
   .catalog-main{padding-top:31px}
@@ -361,8 +371,9 @@ button{touch-action:manipulation}
 
 .camera-button{margin-top:12px;width:100%;justify-content:center}
 .image-page-shortcuts{display:flex;flex-wrap:wrap;gap:8px;margin-top:9px}
-.image-page-shortcuts button{padding:6px 10px;border:1px solid #c5b4be;border-radius:4px;background:#fcf5e9;color:#684258;font-size:13px;font-weight:700}
-.image-page-shortcuts button:hover{background:#e6d9e2}
+.image-page-shortcuts button{min-height:36px;padding:6px 10px;border:1px solid #bdaab4;border-radius:6px;background:#fcf5e9;color:#684258;font:700 13px 'Source Sans 3',sans-serif;cursor:pointer}
+.image-page-shortcuts button:hover{background:#efe3e7}
+.image-page-shortcuts button:focus-visible{outline:3px solid #984e34;outline-offset:2px}
 .form-fields,.form-builder,.replace-fields{display:grid;gap:10px}
 .form-fields label,.form-builder label,.replace-fields label{display:grid;gap:6px;margin:0;font-size:13px}
 .form-builder{border-top:1px solid #d8cad0;margin-top:20px;padding-top:17px}
