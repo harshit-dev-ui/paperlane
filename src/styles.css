@@ -273,8 +273,8 @@ button{touch-action:manipulation}
 .workspace-layout{grid-template-columns:minmax(0,1.45fr) minmax(330px,.85fr);gap:18px}
 .work-card,.options-card,.planned-panel{background:var(--paper);border:0;border-radius:12px;box-shadow:0 1px 2px #30273414}
 .work-card,.options-card{padding:23px 25px}
-.options-card{top:16px;max-height:calc(100vh - 32px);display:flex;flex-direction:column}
-.options-fieldset{min-height:0;overflow-y:auto;scrollbar-color:#baaab4 transparent}
+.options-card{position:static;max-height:none;display:block}
+.options-fieldset{min-height:auto;overflow:visible}
 .panel-heading{margin-bottom:15px}
 .panel-heading h2{font-family:'Barlow',sans-serif;letter-spacing:-.015em}
 .step-label{color:#71606f}
@@ -309,7 +309,7 @@ button{touch-action:manipulation}
 .settings-group label:not(:first-of-type){margin-top:16px}
 .settings-group input{min-width:0;min-height:44px;color:var(--ink)}
 .settings-group p{margin:12px 0 0;line-height:1.5}
-.options-fieldset{padding-right:5px;scrollbar-gutter:stable}
+.options-fieldset{padding-right:0;scrollbar-gutter:auto}
 .settings-editor{gap:0}
 .settings-group{padding:0 0 22px;margin:0 0 22px;border:0;border-bottom:1px solid #d9cbd3;border-radius:0;background:transparent}
 .settings-group:last-child{padding-bottom:0;margin-bottom:0;border-bottom:0}
