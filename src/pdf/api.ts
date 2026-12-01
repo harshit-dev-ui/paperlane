@@ -1,0 +1,434 @@
+import JSZip from 'jszip';
+import { degrees, PDFDocument, PDFTextField, StandardFonts, type PDFFont } from 'pdf-lib';
+import pdfWorkerUrl from 'pdfjs-dist/build/pdf.worker.min.mjs?url';
+import pdfiumWasmUrl from '@embedpdf/pdfium/pdfium.wasm?url';
+import type { EditableWord, TextObjectEdit } from './existingTextProof';
+
+export type ToolId =
+  | 'merge'
+  | 'split'
+  | 'extract'
+  | 'organize'
+  | 'remove'
+  | 'rotate'
+  | 'image-to-pdf'
+  | 'pdf-to-image'
+  | 'page-numbers'
+  | 'watermark'
+  | 'crop'
+  | 'forms'
+  | 'scan-to-pdf'
+  | 'edit'
+  | 'sign';
+
+export type EditorMark =
+  | { kind: 'text'; page: number; x: number; y: number; text: string; size?: number }
+  | { kind: 'rectangle'; page: number; x: number; y: number; width: number; height: number }
+  | { kind: 'image'; page: number; x: number; y: number; width: number; height: number; dataUrl: string }
+  | { kind: 'ink' | 'signature'; page: number; points: { x: number; y: number }[]; thickness?: number };
+
+export interface ToolOptions {
+  pageRanges?: string;
+  pageOrder?: number[];
+  removePages?: number[];
+  rotation?: 90 | 180 | 270;
+  imageFormat?: 'jpg' | 'png';
+  pageNumberPosition?: 'bottom-center' | 'bottom-right';
+  pageNumberStart?: number;
+  watermarkText?: string;
+  watermarkOpacity?: number;
+  cropMargin?: number;
+  formValues?: Record<string, string>;
+  newFormFields?: { name: string; page: number; x: number; y: number; width: number; height: number }[];
+  annotations?: EditorMark[];
+  textObjectEdits?: TextObjectEdit[];
+}
+
+export interface ToolResult {
+  blob: Blob;
+  filename: string;
+  mimeType: string;
+}
+
+export const supportedTools: readonly ToolId[] = [
+  'merge', 'split', 'extract', 'organize', 'remove', 'rotate', 'image-to-pdf', 'pdf-to-image',
+  'page-numbers', 'watermark', 'crop', 'forms', 'scan-to-pdf',
+  'edit', 'sign',
+];
+
+const PDF_MIME = 'application/pdf';
+const ZIP_MIME = 'application/zip';
+
+function stem(name: string): string {
+  return name.replace(/\.[^.]+$/, '') || 'document';
+}
+
+function requireFiles(files: File[], minimum: number, maximum = Infinity): void {
+  if (files.length < minimum || files.length > maximum) {
+    throw new Error(`Choose ${minimum === maximum ? `exactly ${minimum}` : `at least ${minimum}`} file${minimum === 1 ? '' : 's'}.`);
+  }
+}
+
+function requirePdf(file: File): void {
+  if (!/\.pdf$/i.test(file.name) && file.type !== PDF_MIME) {
+    throw new Error(`${file.name} is not a PDF file.`);
+  }
+}
+
+async function loadPdf(file: File): Promise<PDFDocument> {
+  requirePdf(file);
+  let pdf: PDFDocument;
+  try {
+    pdf = await PDFDocument.load(await file.arrayBuffer());
+  } catch (error) {
+    const message = error instanceof Error ? error.message : String(error);
+    if (/encrypt/i.test(message)) throw new Error(`${file.name} is password-protected; this tool cannot open it yet.`);
+    throw new Error(`${file.name} could not be opened as a PDF.`);
+  }
+  if (pdf.getPageCount() === 0) throw new Error(`${file.name} has no pages.`);
+  return pdf;
+}
+
+function validatePageNumbers(numbers: number[], pageCount: number): void {
+  for (const number of numbers) {
+    if (!Number.isInteger(number) || number < 1 || number > pageCount) {
+      throw new Error(`Page ${number} is outside this document (1-${pageCount}).`);
+    }
+  }
+}
+
+export function parsePageRanges(input: string, pageCount: number): number[][] {
+  if (!input.trim()) throw new Error('Enter a page or page range, such as 1-3,5.');
+  const groups: number[][] = [];
+  for (const part of input.split(',')) {
+    const token = part.trim();
+    const match = /^(\d+)(?:\s*-\s*(\d+))?$/.exec(token);
+    if (!match) throw new Error(`Invalid page range: ${token || '(empty)'}.`);
+    const start = Number(match[1]);
+    const end = match[2] ? Number(match[2]) : start;
+    if (start > end) throw new Error(`Page range ${token} runs backwards.`);
+    validatePageNumbers([start, end], pageCount);
+    const pages = Array.from({ length: end - start + 1 }, (_, index) => start + index);
+    groups.push(pages);
+  }
+  return groups;
+}
+
+async function copyPages(source: PDFDocument, pageNumbers: number[]): Promise<Uint8Array> {
+  if (!pageNumbers.length) throw new Error('Select at least one page.');
+  validatePageNumbers(pageNumbers, source.getPageCount());
+  const output = await PDFDocument.create();
+  const pages = await output.copyPages(source, pageNumbers.map((number) => number - 1));
+  for (const page of pages) output.addPage(page);
+  return output.save();
+}
+
+function pdfResult(bytes: Uint8Array, filename: string): ToolResult {
+  return { blob: new Blob([Uint8Array.from(bytes)], { type: PDF_MIME }), filename, mimeType: PDF_MIME };
+}
+
+function requireFontCharacters(font: PDFFont, text: string): void {
+  try { font.encodeText(text); }
+  catch { throw new Error('This tool’s current font cannot represent those characters. Use Latin text for now.'); }
+}
+
+async function zipResult(entries: { name: string; data: Uint8Array | Blob }[], filename: string): Promise<ToolResult> {
+  const zip = new JSZip();
+  for (const entry of entries) zip.file(entry.name, entry.data);
+  const blob = await zip.generateAsync({ type: 'blob', compression: 'DEFLATE' });
+  return { blob, filename, mimeType: ZIP_MIME };
+}
+
+export async function inspectPdf(file: File): Promise<{ pageCount: number; pageSizes: { width: number; height: number }[] }> {
+  const pdf = await loadPdf(file);
+  return { pageCount: pdf.getPageCount(), pageSizes: pdf.getPages().map((page) => {
+    const box = page.getCropBox();
+    return { width: box.width, height: box.height };
+  }) };
+}
+
+export async function inspectFormFields(file: File): Promise<{ name: string; value: string; type: 'text' }[]> {
+  const pdf = await loadPdf(file);
+  return pdf.getForm().getFields()
+    .filter((field): field is PDFTextField => field instanceof PDFTextField)
+    .map((field) => ({ name: field.getName(), value: field.getText() ?? '', type: 'text' }));
+}
+
+let pdfiumBinaryPromise: Promise<Uint8Array> | null = null;
+function pdfiumBinary(): Promise<Uint8Array> {
+  pdfiumBinaryPromise ??= fetch(pdfiumWasmUrl).then(async (response) => {
+    if (!response.ok) throw new Error('The local text-editing engine could not load.');
+    return new Uint8Array(await response.arrayBuffer());
+  }).catch((error) => { pdfiumBinaryPromise = null; throw error; });
+  return pdfiumBinaryPromise;
+}
+
+export async function inspectEditableWords(file: File, pageNumber: number): Promise<EditableWord[]> {
+  const pdf = await loadPdf(file);
+  validatePageNumbers([pageNumber], pdf.getPageCount());
+  const page = pdf.getPage(pageNumber - 1);
+  const crop = page.getCropBox();
+  if (page.getRotation().angle % 360 !== 0 || crop.x !== 0 || crop.y !== 0) {
+    throw new Error('Click-to-edit currently supports pages without rotation or offset cropping.');
+  }
+  const { listEditableWords } = await import('./existingTextProof');
+  return listEditableWords(new Uint8Array(await file.arrayBuffer()), pageNumber - 1, await pdfiumBinary());
+}
+
+async function loadPdfForRendering(file: File) {
+  requirePdf(file);
+  const pdfjs = await import('pdfjs-dist');
+  pdfjs.GlobalWorkerOptions.workerSrc = pdfWorkerUrl;
+  const task = pdfjs.getDocument({ data: new Uint8Array(await file.arrayBuffer()) });
+  try {
+    const document = await task.promise;
+    if (document.numPages === 0) throw new Error(`${file.name} has no pages.`);
+    return { document, task };
+  } catch (error) {
+    try { await task.destroy(); } catch { /* Keep the original loading error. */ }
+    throw error;
+  }
+}
+
+type PdfJsDocument = Awaited<ReturnType<typeof loadPdfForRendering>>['document'];
+
+async function renderLoadedPage(pdf: PdfJsDocument, pageNumber: number, maxWidth: number, mimeType: string): Promise<Blob> {
+  if (!Number.isInteger(pageNumber) || pageNumber < 1 || pageNumber > pdf.numPages) {
+    throw new Error(`Page ${pageNumber} is outside this document (1-${pdf.numPages}).`);
+  }
+  const page = await pdf.getPage(pageNumber);
+  const normal = page.getViewport({ scale: 1 });
+  const viewport = page.getViewport({ scale: maxWidth / normal.width });
+  const canvas = window.document.createElement('canvas');
+  canvas.width = Math.ceil(viewport.width);
+  canvas.height = Math.ceil(viewport.height);
+  const context = canvas.getContext('2d');
+  if (!context) throw new Error('This browser cannot render PDF pages.');
+  await page.render({ canvasContext: context, viewport }).promise;
+  const blob = await new Promise<Blob>((resolve, reject) => {
+    canvas.toBlob((value) => value ? resolve(value) : reject(new Error('Could not create an image from this page.')), mimeType, 0.9);
+  });
+  page.cleanup();
+  return blob;
+}
+
+export async function renderPdfPage(file: File, pageNumber: number, maxWidth = 260): Promise<Blob> {
+  const { document: pdf, task } = await loadPdfForRendering(file);
+  try {
+    return await renderLoadedPage(pdf, pageNumber, maxWidth, 'image/png');
+  } finally {
+    await task.destroy();
+  }
+}
+
+export async function runTool(tool: ToolId, files: File[], options: ToolOptions = {}): Promise<ToolResult> {
+  if (tool === 'merge') {
+    requireFiles(files, 2);
+    const output = await PDFDocument.create();
+    for (const file of files) {
+      const source = await loadPdf(file);
+      const pages = await output.copyPages(source, source.getPageIndices());
+      for (const page of pages) output.addPage(page);
+    }
+    return pdfResult(await output.save(), 'merged.pdf');
+  }
+
+  if (tool === 'image-to-pdf' || tool === 'scan-to-pdf') {
+    requireFiles(files, 1);
+    const output = await PDFDocument.create();
+    for (const file of files) {
+      const bytes = await file.arrayBuffer();
+      const isJpg = /\.(jpe?g)$/i.test(file.name) || /image\/jpeg/i.test(file.type);
+      const isPng = /\.png$/i.test(file.name) || /image\/png/i.test(file.type);
+      if (!isJpg && !isPng) throw new Error(`${file.name} must be a JPG or PNG image.`);
+      const image = isJpg ? await output.embedJpg(bytes) : await output.embedPng(bytes);
+      const page = output.addPage([image.width, image.height]);
+      page.drawImage(image, { x: 0, y: 0, width: image.width, height: image.height });
+    }
+    return pdfResult(await output.save(), tool === 'scan-to-pdf' ? 'scanned.pdf' : 'images.pdf');
+  }
+
+  requireFiles(files, 1, 1);
+  const file = files[0];
+
+  if (tool === 'pdf-to-image') {
+    const format = options.imageFormat === 'jpg' ? 'jpg' : 'png';
+    const mimeType = format === 'jpg' ? 'image/jpeg' : 'image/png';
+    const entries: { name: string; data: Blob }[] = [];
+    const { document: pdf, task } = await loadPdfForRendering(file);
+    try {
+      const selected = options.pageRanges === undefined
+        ? Array.from({ length: pdf.numPages }, (_, index) => index + 1)
+        : parsePageRanges(options.pageRanges, pdf.numPages).flat();
+      if (new Set(selected).size !== selected.length) throw new Error('Select each page only once.');
+      for (const pageNumber of selected) {
+        entries.push({ name: `${stem(file.name)}-page-${pageNumber}.${format}`, data: await renderLoadedPage(pdf, pageNumber, 1600, mimeType) });
+      }
+    } finally {
+      await task.destroy();
+    }
+    if (entries.length === 1) return { blob: entries[0].data, filename: entries[0].name, mimeType };
+    return zipResult(entries, `${stem(file.name)}-images.zip`);
+  }
+
+  const source = await loadPdf(file);
+  const pageCount = source.getPageCount();
+  const name = stem(file.name);
+
+  switch (tool) {
+    case 'split': {
+      const groups = options.pageRanges?.trim()
+        ? parsePageRanges(options.pageRanges, pageCount)
+        : Array.from({ length: pageCount }, (_, index) => [index + 1]);
+      const entries = await Promise.all(groups.map(async (pages, index) => ({
+        name: `${name}-part-${index + 1}.pdf`,
+        data: await copyPages(source, pages),
+      })));
+      return zipResult(entries, `${name}-split.zip`);
+    }
+    case 'extract': {
+      const selected = parsePageRanges(options.pageRanges ?? '', pageCount).flat();
+      return pdfResult(await copyPages(source, selected), `${name}-extracted.pdf`);
+    }
+    case 'organize': {
+      const order = options.pageOrder ?? source.getPageIndices().map((index) => index + 1);
+      return pdfResult(await copyPages(source, order), `${name}-organized.pdf`);
+    }
+    case 'remove': {
+      const removed = options.removePages ?? [];
+      if (!removed.length) throw new Error('Select at least one page to remove.');
+      validatePageNumbers(removed, pageCount);
+      const keep = source.getPageIndices().map((index) => index + 1).filter((number) => !removed.includes(number));
+      if (!keep.length) throw new Error('Cannot remove all pages from a PDF.');
+      return pdfResult(await copyPages(source, keep), `${name}-pages-removed.pdf`);
+    }
+    case 'rotate': {
+      const angle = options.rotation ?? 90;
+      const output = await PDFDocument.create();
+      const pages = await output.copyPages(source, source.getPageIndices());
+      for (const page of pages) {
+        page.setRotation(degrees((page.getRotation().angle + angle) % 360));
+        output.addPage(page);
+      }
+      return pdfResult(await output.save(), `${name}-rotated.pdf`);
+    }
+    case 'page-numbers': {
+      const start = options.pageNumberStart ?? 1;
+      if (!Number.isInteger(start) || start < 1) throw new Error('Starting page number must be a positive whole number.');
+      const font = await source.embedFont(StandardFonts.Helvetica);
+      source.getPages().forEach((page, index) => {
+        const label = String(start + index);
+        const size = 12;
+        const width = font.widthOfTextAtSize(label, size);
+        const box = page.getCropBox();
+        const right = options.pageNumberPosition === 'bottom-right';
+        const x = right ? box.x + box.width - width - 24 : box.x + (box.width - width) / 2;
+        page.drawText(label, { x, y: box.y + 20, size, font });
+      });
+      return pdfResult(await source.save(), `${name}-numbered.pdf`);
+    }
+    case 'watermark': {
+      const label = options.watermarkText?.trim();
+      if (!label) throw new Error('Enter watermark text.');
+      const opacity = options.watermarkOpacity ?? 0.3;
+      if (!Number.isFinite(opacity) || opacity <= 0 || opacity > 1) throw new Error('Watermark opacity must be between 0 and 1.');
+      const font = await source.embedFont(StandardFonts.Helvetica);
+      requireFontCharacters(font, label);
+      for (const page of source.getPages()) {
+        const box = page.getCropBox();
+        const size = Math.min(48, Math.max(18, box.width / Math.max(label.length * 0.6, 1)));
+        const width = font.widthOfTextAtSize(label, size);
+        page.drawText(label, { x: box.x + (box.width - width) / 2, y: box.y + box.height / 2, size, font, opacity });
+      }
+      return pdfResult(await source.save(), `${name}-watermarked.pdf`);
+    }
+    case 'crop': {
+      const margin = options.cropMargin ?? 0;
+      if (!Number.isFinite(margin) || margin < 0) throw new Error('Crop margin must be zero or greater.');
+      for (const page of source.getPages()) {
+        const box = page.getCropBox();
+        if (margin * 2 >= box.width || margin * 2 >= box.height) throw new Error('Crop margin is too large for this page.');
+        page.setCropBox(box.x + margin, box.y + margin, box.width - margin * 2, box.height - margin * 2);
+      }
+      return pdfResult(await source.save(), `${name}-cropped.pdf`);
+    }
+    case 'forms': {
+      const values = options.formValues ?? {};
+      const form = source.getForm();
+      for (const next of options.newFormFields ?? []) {
+        validatePageNumbers([next.page], pageCount);
+        if (!next.name.trim() || next.width <= 0 || next.height <= 0) throw new Error('Give each new field a name and positive size.');
+        const box = source.getPage(next.page - 1).getCropBox();
+        if (![next.x, next.y, next.width, next.height].every(Number.isFinite)) throw new Error('Form field coordinates must be finite numbers.');
+        if (next.x < 0 || next.y < 0 || next.x + next.width > box.width || next.y + next.height > box.height) {
+          throw new Error('The new form field falls outside the visible page.');
+        }
+        const field = form.createTextField(next.name.trim());
+        field.addToPage(source.getPage(next.page - 1), { x: box.x + next.x, y: box.y + next.y, width: next.width, height: next.height });
+      }
+      const fields = form.getFields().filter((field): field is PDFTextField => field instanceof PDFTextField);
+      if (!fields.length) throw new Error('This PDF has no editable text form fields.');
+      const font = await source.embedFont(StandardFonts.Helvetica);
+      for (const field of fields) {
+        if (Object.hasOwn(values, field.getName())) {
+          requireFontCharacters(font, values[field.getName()]);
+          field.setText(values[field.getName()]);
+        }
+      }
+      form.updateFieldAppearances(font);
+      return pdfResult(await source.save(), `${name}-filled.pdf`);
+    }
+    case 'edit':
+    case 'sign': {
+      const marks = options.annotations ?? [];
+      const objectEdits = tool === 'edit' ? options.textObjectEdits : undefined;
+      if (objectEdits?.length) {
+        if (marks.length) throw new Error('Save added marks and existing text changes as separate edits.');
+        for (const edit of objectEdits) validatePageNumbers([edit.pageIndex + 1], pageCount);
+        const { replaceTextObjectsAtIndices } = await import('./existingTextProof');
+        const changed = await replaceTextObjectsAtIndices(new Uint8Array(await file.arrayBuffer()), objectEdits, await pdfiumBinary());
+        return pdfResult(changed, `${name}-text-edited.pdf`);
+      }
+      if (!marks.length) throw new Error('Add at least one mark before saving.');
+      if (tool === 'sign' && marks.some((mark) => mark.kind !== 'signature')) throw new Error('Add a drawn signature to sign this PDF.');
+      const font = await source.embedFont(StandardFonts.Helvetica);
+      for (const mark of marks) {
+        validatePageNumbers([mark.page], pageCount);
+        const page = source.getPage(mark.page - 1);
+        const box = page.getCropBox();
+        const inside = (x: number, y: number) => Number.isFinite(x) && Number.isFinite(y) && x >= 0 && y >= 0 && x <= box.width && y <= box.height;
+        if (mark.kind === 'text') {
+          if (!mark.text.trim()) throw new Error('Added text cannot be empty.');
+          requireFontCharacters(font, mark.text);
+          const size = mark.size ?? 16;
+          if (!Number.isFinite(size) || size <= 0 || !inside(mark.x, mark.y) || !inside(mark.x + font.widthOfTextAtSize(mark.text, size), mark.y + size)) {
+            throw new Error('The text mark falls outside the visible page.');
+          }
+          page.drawText(mark.text, { x: box.x + mark.x, y: box.y + mark.y, size, font });
+        } else if (mark.kind === 'rectangle') {
+          if (mark.width <= 0 || mark.height <= 0) throw new Error('Shape dimensions must be greater than zero.');
+          if (!inside(mark.x, mark.y) || !inside(mark.x + mark.width, mark.y + mark.height)) throw new Error('The shape falls outside the visible page.');
+          page.drawRectangle({ x: box.x + mark.x, y: box.y + mark.y, width: mark.width, height: mark.height, borderWidth: 2 });
+        } else if (mark.kind === 'image') {
+          const match = /^data:image\/(png|jpeg);base64,([A-Za-z0-9+/=]+)$/.exec(mark.dataUrl);
+          if (!match) throw new Error('Choose a PNG or JPG image for the page.');
+          const bytes = Uint8Array.from(atob(match[2]), (character) => character.charCodeAt(0));
+          const image = match[1] === 'png' ? await source.embedPng(bytes) : await source.embedJpg(bytes);
+          if (mark.width <= 0 || mark.height <= 0 || !inside(mark.x, mark.y) || !inside(mark.x + mark.width, mark.y + mark.height)) {
+            throw new Error('The image falls outside the visible page.');
+          }
+          page.drawImage(image, { x: box.x + mark.x, y: box.y + mark.y, width: mark.width, height: mark.height });
+        } else {
+          if (mark.points.length < 2) throw new Error('Draw at least one stroke segment.');
+          if (!mark.points.every((point) => inside(point.x, point.y))) throw new Error('The drawn mark falls outside the visible page.');
+          const thickness = mark.thickness ?? 2;
+          if (!Number.isFinite(thickness) || thickness <= 0) throw new Error('Stroke thickness must be greater than zero.');
+          for (let index = 1; index < mark.points.length; index++) {
+            page.drawLine({ start: { x: box.x + mark.points[index - 1].x, y: box.y + mark.points[index - 1].y }, end: { x: box.x + mark.points[index].x, y: box.y + mark.points[index].y }, thickness });
+          }
+        }
+      }
+      return pdfResult(await source.save(), `${name}-${tool === 'sign' ? 'signed' : 'edited'}.pdf`);
+    }
+  }
+}

@@ -1,0 +1,139 @@
+import { describe, expect, it, vi } from 'vitest';
+import { PDFDocument, StandardFonts } from 'pdf-lib';
+import { readFileSync } from 'node:fs';
+import { inspectEditableWords, inspectFormFields, runTool } from './api';
+
+async function samplePdf(): Promise<File> {
+  const pdf = await PDFDocument.create();
+  const font = await pdf.embedFont(StandardFonts.Helvetica);
+  for (let i = 0; i < 2; i++) {
+    const page = pdf.addPage([400, 600]);
+    page.drawText(`Original ${i + 1}`, { x: 45, y: 500, font });
+  }
+  const bytes = await pdf.save();
+  return Object.assign(new Blob([Uint8Array.from(bytes)], { type: 'application/pdf' }), { name: 'sample.pdf' }) as File;
+}
+
+async function pageText(bytes: ArrayBuffer, pageNumber: number): Promise<string> {
+  const pdfjs = await import('pdfjs-dist/legacy/build/pdf.mjs');
+  const task = pdfjs.getDocument({ data: new Uint8Array(bytes.slice(0)), useSystemFonts: true });
+  try {
+    const page = await (await task.promise).getPage(pageNumber);
+    return (await page.getTextContent()).items.map((item) => 'str' in item ? item.str : '').join(' ');
+  } finally {
+    await task.destroy();
+  }
+}
+
+describe('Phase 2 local PDF tools', () => {
+  it('adds numbered text to every page and keeps original text', async () => {
+    const result = await runTool('page-numbers', [await samplePdf()], { pageNumberPosition: 'bottom-right', pageNumberStart: 5 });
+    const bytes = await result.blob.arrayBuffer();
+    expect(await pageText(bytes, 1)).toContain('Original 1');
+    expect(await pageText(bytes, 1)).toContain('5');
+    expect(await pageText(bytes, 2)).toContain('6');
+  });
+
+  it('adds a watermark as selectable PDF text', async () => {
+    const result = await runTool('watermark', [await samplePdf()], { watermarkText: 'DRAFT', watermarkOpacity: 0.3 });
+    expect(await pageText(await result.blob.arrayBuffer(), 1)).toContain('DRAFT');
+  });
+
+  it('crops visible page boxes without deleting original content', async () => {
+    const result = await runTool('crop', [await samplePdf()], { cropMargin: 20 });
+    const pdf = await PDFDocument.load(await result.blob.arrayBuffer());
+    expect(pdf.getPages().map((page) => page.getCropBox())).toEqual([
+      { x: 20, y: 20, width: 360, height: 560 },
+      { x: 20, y: 20, width: 360, height: 560 },
+    ]);
+  });
+
+  it('fills existing text form fields and preserves values on reopen', async () => {
+    const pdf = await PDFDocument.create();
+    const page = pdf.addPage([400, 600]);
+    const field = pdf.getForm().createTextField('fullName');
+    field.addToPage(page, { x: 40, y: 500, width: 200, height: 30 });
+    const bytes = await pdf.save();
+    const file = Object.assign(new Blob([Uint8Array.from(bytes)], { type: 'application/pdf' }), { name: 'form.pdf' }) as File;
+    expect(await inspectFormFields(file)).toEqual([{ name: 'fullName', value: '', type: 'text' }]);
+    const result = await runTool('forms', [file], { formValues: { fullName: 'Ada Lovelace' } });
+    const reopened = await PDFDocument.load(await result.blob.arrayBuffer());
+    expect(reopened.getForm().getTextField('fullName').getText()).toBe('Ada Lovelace');
+  });
+
+  it('creates a basic text field that remains fillable after reopening', async () => {
+    const result = await runTool('forms', [await samplePdf()], {
+      newFormFields: [{ name: 'note', page: 2, x: 50, y: 350, width: 180, height: 28 }],
+      formValues: { note: 'Review this' },
+    });
+    const reopened = await PDFDocument.load(await result.blob.arrayBuffer());
+    expect(reopened.getForm().getTextField('note').getText()).toBe('Review this');
+    expect(reopened.getForm().getFields().map((field) => field.getName())).toContain('note');
+  });
+
+  it('rejects a form field placed outside the page', async () => {
+    await expect(runTool('forms', [await samplePdf()], {
+      newFormFields: [{ name: 'outside', page: 1, x: 350, y: 300, width: 180, height: 28 }],
+    })).rejects.toThrow(/outside.*page/i);
+  });
+
+  it('turns a local image into a scanned PDF page', async () => {
+    const png = Uint8Array.from(Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+/6gAAAABJRU5ErkJggg==', 'base64'));
+    const image = Object.assign(new Blob([png], { type: 'image/png' }), { name: 'scan.png' }) as File;
+    const result = await runTool('scan-to-pdf', [image], {});
+    expect((await PDFDocument.load(await result.blob.arrayBuffer())).getPageCount()).toBe(1);
+  });
+
+  it('adds text, a shape, an image, ink, and a drawn signature to a PDF', async () => {
+    const png = 'data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+/6gAAAABJRU5ErkJggg==';
+    const result = await runTool('edit', [await samplePdf()], { annotations: [
+      { kind: 'text', page: 1, x: 60, y: 450, text: 'Added note', size: 16 },
+      { kind: 'rectangle', page: 1, x: 50, y: 350, width: 100, height: 50 },
+      { kind: 'image', page: 1, x: 50, y: 250, width: 40, height: 40, dataUrl: png },
+      { kind: 'ink', page: 1, points: [{ x: 40, y: 180 }, { x: 80, y: 170 }], thickness: 2 },
+      { kind: 'signature', page: 1, points: [{ x: 40, y: 130 }, { x: 80, y: 120 }], thickness: 2 },
+    ] });
+    expect(await pageText(await result.blob.arrayBuffer(), 1)).toContain('Added note');
+    expect((await PDFDocument.load(await result.blob.arrayBuffer())).getPageCount()).toBe(2);
+  });
+
+  it('rejects marks outside the document and empty edits', async () => {
+    const file = await samplePdf();
+    await expect(runTool('edit', [file], { annotations: [] })).rejects.toThrow(/at least one/i);
+    await expect(runTool('edit', [file], { annotations: [{ kind: 'text', page: 3, x: 0, y: 0, text: 'Wrong' }] })).rejects.toThrow(/outside/i);
+  });
+
+  it('saves a drawn signature without claiming cryptographic signing', async () => {
+    const file = await samplePdf();
+    const signature = { kind: 'signature' as const, page: 1, points: [{ x: 50, y: 200 }, { x: 100, y: 210 }] };
+    const result = await runTool('sign', [file], { annotations: [signature] });
+    expect(result.filename).toBe('sample-signed.pdf');
+    expect((await PDFDocument.load(await result.blob.arrayBuffer())).getPageCount()).toBe(2);
+    await expect(runTool('sign', [file], { annotations: [{ kind: 'text', page: 1, x: 50, y: 200, text: 'not a signature' }] })).rejects.toThrow(/signature/i);
+  });
+
+  it('routes a selected page word through the local PDFium engine', async () => {
+    const pdf = await PDFDocument.create();
+    pdf.addPage([300, 200]).drawText('OriginalWord', { x: 40, y: 100 });
+    const file = Object.assign(new Blob([Uint8Array.from(await pdf.save())], { type: 'application/pdf' }), { name: 'word.pdf' }) as File;
+    const wasm = readFileSync(new URL('../../node_modules/@embedpdf/pdfium/dist/pdfium.wasm', import.meta.url));
+    const fetchMock = vi.spyOn(globalThis, 'fetch').mockResolvedValue(new Response(wasm));
+    try {
+      const word = (await inspectEditableWords(file, 1)).find((item) => item.text === 'OriginalWord');
+      expect(word).toBeDefined();
+      const result = await runTool('edit', [file], { textObjectEdits: [{ pageIndex: 0, objectIndex: word!.objectIndex, originalText: word!.objectText, replacementText: 'EditedWord' }] });
+      const text = await pageText(await result.blob.arrayBuffer(), 1);
+      expect(text).toContain('EditedWord');
+      expect(text).not.toContain('OriginalWord');
+    } finally {
+      fetchMock.mockRestore();
+    }
+  });
+
+  it('explains the current font limit for unsupported characters', async () => {
+    const file = await samplePdf();
+    await expect(runTool('watermark', [file], { watermarkText: 'हिंदी' })).rejects.toThrow(/font.*characters/i);
+    await expect(runTool('edit', [file], { annotations: [{ kind: 'text', page: 1, x: 50, y: 400, text: 'हिंदी' }] })).rejects.toThrow(/font.*characters/i);
+    await expect(runTool('forms', [file], { newFormFields: [{ name: 'test', page: 1, x: 50, y: 300, width: 120, height: 28 }], formValues: { test: 'हिंदी' } })).rejects.toThrow(/font.*characters/i);
+  });
+});
