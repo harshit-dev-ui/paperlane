@@ -34,6 +34,28 @@ describe('Phase 2 local PDF tools', () => {
     expect(await pageText(bytes, 2)).toContain('6');
   });
 
+  it('numbers selected pages in user order with chosen label and placement', async () => {
+    const result = await runTool('page-numbers', [await samplePdf()], { pageNumberStart: 8, pageNumberPages: '2,1', pageNumberPrefix: 'Page ', pageNumberSuffix: ' / 2', pageNumberFont: 'times', pageNumberSize: 18, pageNumberColor: '#cc0000', pageNumberMargin: 30, pageNumberPosition: 'top-right' });
+    const bytes = await result.blob.arrayBuffer();
+    expect(await pageText(bytes, 2)).toContain('Page 8 / 2');
+    expect(await pageText(bytes, 1)).toContain('Page 9 / 2');
+    const pdfjs = await import('pdfjs-dist/legacy/build/pdf.mjs');
+    const task = pdfjs.getDocument({ data: new Uint8Array(bytes), useSystemFonts: true });
+    try {
+      const page = await (await task.promise).getPage(2);
+      const item = (await page.getTextContent()).items.find((entry) => 'str' in entry && entry.str === 'Page 8 / 2');
+      expect(item && 'transform' in item ? item.transform[4] : 0).toBeGreaterThan(250);
+      expect(item && 'transform' in item ? item.transform[5] : 0).toBeGreaterThan(500);
+    } finally { await task.destroy(); }
+  });
+
+  it('rejects invalid page numbering settings', async () => {
+    const file = await samplePdf();
+    await expect(runTool('page-numbers', [file], { pageNumberPages: '3' })).rejects.toThrow(/outside this document/);
+    await expect(runTool('page-numbers', [file], { pageNumberPages: '1,1' })).rejects.toThrow(/only once/);
+    await expect(runTool('page-numbers', [file], { pageNumberMargin: 200 })).rejects.toThrow(/does not fit/);
+  });
+
   it('adds a watermark as selectable PDF text', async () => {
     const result = await runTool('watermark', [await samplePdf()], { watermarkText: 'DRAFT', watermarkOpacity: 0.3 });
     expect(await pageText(await result.blob.arrayBuffer(), 1)).toContain('DRAFT');

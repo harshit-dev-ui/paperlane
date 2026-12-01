@@ -34,8 +34,15 @@ export interface ToolOptions {
   removePages?: number[];
   rotation?: 90 | 180 | 270;
   imageFormat?: 'jpg' | 'png';
-  pageNumberPosition?: 'bottom-center' | 'bottom-right';
+  pageNumberPosition?: 'top-left' | 'top-center' | 'top-right' | 'bottom-left' | 'bottom-center' | 'bottom-right';
   pageNumberStart?: number;
+  pageNumberFont?: 'helvetica' | 'times' | 'courier';
+  pageNumberSize?: number;
+  pageNumberColor?: string;
+  pageNumberMargin?: number;
+  pageNumberPages?: string;
+  pageNumberPrefix?: string;
+  pageNumberSuffix?: string;
   watermarkText?: string;
   watermarkOpacity?: number;
   watermarkFont?: 'helvetica' | 'times' | 'courier';
@@ -331,15 +338,31 @@ export async function runTool(tool: ToolId, files: File[], options: ToolOptions 
     case 'page-numbers': {
       const start = options.pageNumberStart ?? 1;
       if (!Number.isInteger(start) || start < 1) throw new Error('Starting page number must be a positive whole number.');
-      const font = await source.embedFont(StandardFonts.Helvetica);
-      source.getPages().forEach((page, index) => {
-        const label = String(start + index);
-        const size = 12;
+      const size = options.pageNumberSize ?? 12;
+      if (!Number.isFinite(size) || size < 8 || size > 72) throw new Error('Page number size must be between 8 and 72 points.');
+      const margin = options.pageNumberMargin ?? 24;
+      if (!Number.isFinite(margin) || margin < 0 || margin > 200) throw new Error('Page number margin must be between 0 and 200 points.');
+      const fontName = { helvetica: StandardFonts.Helvetica, times: StandardFonts.TimesRoman, courier: StandardFonts.Courier }[options.pageNumberFont ?? 'helvetica'];
+      if (!fontName) throw new Error('Choose a supported page number font.');
+      const font = await source.embedFont(fontName);
+      const hex = options.pageNumberColor ?? '#2b2630';
+      if (!/^#[0-9a-fA-F]{6}$/.test(hex)) throw new Error('Choose a valid page number color.');
+      const color = rgb(parseInt(hex.slice(1, 3), 16) / 255, parseInt(hex.slice(3, 5), 16) / 255, parseInt(hex.slice(5, 7), 16) / 255);
+      const position = options.pageNumberPosition ?? 'bottom-center';
+      if (!['top-left', 'top-center', 'top-right', 'bottom-left', 'bottom-center', 'bottom-right'].includes(position)) throw new Error('Choose a supported page number position.');
+      const selected = options.pageNumberPages?.trim() ? parsePageRanges(options.pageNumberPages, pageCount).flat() : source.getPageIndices().map((index) => index + 1);
+      if (new Set(selected).size !== selected.length) throw new Error('Select each numbered page only once.');
+      selected.forEach((number, index) => {
+        const page = source.getPage(number - 1);
+        const label = `${options.pageNumberPrefix ?? ''}${start + index}${options.pageNumberSuffix ?? ''}`;
+        requireFontCharacters(font, label);
         const width = font.widthOfTextAtSize(label, size);
+        const height = font.heightAtSize(size);
         const box = page.getCropBox();
-        const right = options.pageNumberPosition === 'bottom-right';
-        const x = right ? box.x + box.width - width - 24 : box.x + (box.width - width) / 2;
-        page.drawText(label, { x, y: box.y + 20, size, font });
+        if (width + margin * 2 > box.width || height + margin * 2 > box.height) throw new Error(`Page number does not fit on page ${number}. Reduce size or margin.`);
+        const x = position.endsWith('left') ? box.x + margin : position.endsWith('right') ? box.x + box.width - margin - width : box.x + (box.width - width) / 2;
+        const y = position.startsWith('top') ? box.y + box.height - margin - height : box.y + margin;
+        page.drawText(label, { x, y, size, font, color });
       });
       return pdfResult(await source.save(), `${name}-numbered.pdf`);
     }

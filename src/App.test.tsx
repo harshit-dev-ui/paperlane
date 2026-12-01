@@ -286,10 +286,12 @@ describe('PDF workspace controls', () => {
     const file = await uploadPdf(user);
     await user.clear(screen.getByRole('spinbutton', { name: 'First page number' }));
     await user.type(screen.getByRole('spinbutton', { name: 'First page number' }), '5');
-    await user.click(screen.getByRole('button', { name: 'Bottom right' }));
+    await user.selectOptions(screen.getByRole('combobox', { name: 'Position' }), 'top-right');
+    await user.type(screen.getByRole('textbox', { name: 'Prefix' }), 'Page ');
+    await user.type(screen.getByRole('textbox', { name: 'Pages to number' }), '2-3');
     await user.click(screen.getByRole('button', { name: 'Process Add page numbers' }));
     await screen.findByRole('link', { name: 'Download' });
-    expect(pdfMocks.runTool).toHaveBeenCalledWith('page-numbers', [file], { pageNumberStart: 5, pageNumberPosition: 'bottom-right' });
+    expect(pdfMocks.runTool).toHaveBeenCalledWith('page-numbers', [file], { pageNumberStart: 5, pageNumberPosition: 'top-right', pageNumberFont: 'helvetica', pageNumberSize: 12, pageNumberColor: '#2b2630', pageNumberMargin: 24, pageNumberPages: '2-3', pageNumberPrefix: 'Page ', pageNumberSuffix: '' });
     await user.click(screen.getByRole('button', { name: 'Clear all' }));
     expect(screen.getByRole('heading', { name: 'Add your PDF files' })).toBeTruthy();
   });
