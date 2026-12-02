@@ -13,7 +13,7 @@ async function filesUnder(folder) {
 }
 
 const assets = (await filesUnder(root)).filter(
-  (name) => name !== 'sw.js' && name !== 'robots.txt' && name !== 'sitemap.xml' && !name.startsWith('tool/'),
+  (name) => name !== 'sw.js' && name !== 'robots.txt' && name !== 'sitemap.xml' && !name.startsWith('tool/') && !/^google[0-9a-f]+\.html$/i.test(name),
 );
 const version = createHash('sha256').update(assets.join('\n')).digest('hex').slice(0, 12);
 const source = `const CACHE = 'paperlane-${version}';

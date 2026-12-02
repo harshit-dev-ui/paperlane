@@ -15,7 +15,7 @@ async function loadTsModule(relPath) {
 const { catalog } = await loadTsModule('src/ui/toolCatalog.ts');
 const { seoForTool, DEFAULT_SEO } = await loadTsModule('src/ui/seo.ts');
 
-const rawOrigin = process.env.SITE_URL || process.env.CF_PAGES_URL || 'https://paperlane.pages.dev';
+const rawOrigin = process.env.SITE_URL || 'https://paperplane.harshitparmar.app';
 const siteOrigin = rawOrigin.replace(/\/+$/, '');
 const distDir = join(process.cwd(), 'dist');
 const baseHtml = await readFile(join(distDir, 'index.html'), 'utf8');
